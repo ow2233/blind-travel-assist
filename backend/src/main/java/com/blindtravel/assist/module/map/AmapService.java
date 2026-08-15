@@ -163,8 +163,13 @@ public class AmapService {
     /**
      * POI 关键词搜索（高德 /v3/place/text）。
      * 返回 GCJ-02 坐标 + 名称/地址候选，供语音向导「目的地确认」用。
+     * city 为空时不限城市（具体地名如「梧州市人民医院」）；有城市时限制在该市（附近搜索兜底）。
      */
     public List<Map<String, Object>> poiSearch(String keyword) {
+        return poiSearch(keyword, null);
+    }
+
+    public List<Map<String, Object>> poiSearch(String keyword, String city) {
         if (!StringUtils.hasText(props.getWebKey())) {
             throw new BusinessException("未配置高德 Web服务 Key，地点搜索暂不可用（见 Key 申请指南）");
         }
@@ -172,15 +177,22 @@ public class AmapService {
             throw new BusinessException("缺少搜索关键词");
         }
         try {
+            final String cityBound = StringUtils.hasText(city) ? city : null;
             String resp = client().get()
-                    .uri(uriBuilder -> uriBuilder
-                            .path("/v3/place/text")
-                            .queryParam("key", props.getWebKey())
-                            .queryParam("keywords", keyword)
-                            .queryParam("citylimit", "false")
-                            .queryParam("offset", "6")
-                            .queryParam("page", "1")
-                            .build())
+                    .uri(uriBuilder -> {
+                        uriBuilder
+                                .path("/v3/place/text")
+                                .queryParam("key", props.getWebKey())
+                                .queryParam("keywords", keyword)
+                                .queryParam("offset", "6")
+                                .queryParam("page", "1");
+                        if (cityBound != null) {
+                            uriBuilder.queryParam("city", cityBound).queryParam("citylimit", "true");
+                        } else {
+                            uriBuilder.queryParam("citylimit", "false");
+                        }
+                        return uriBuilder.build();
+                    })
                     .retrieve()
                     .body(String.class);
             JsonNode node = objectMapper.readTree(resp);
@@ -360,5 +372,19 @@ public class AmapService {
             city = comp.path("province").asText("");
         }
         return StringUtils.hasText(city) ? city : null;
+    }
+
+    /** 用户 WGS-84 坐标 → 所在城市名（内部转 GCJ-02 再逆地理） */
+    public String cityFromWgs84(Double lng, Double lat) {
+        if (lng == null || lat == null) {
+            return null;
+        }
+        try {
+            double[] gcj = CoordinateUtil.wgs84ToGcj02(lng, lat);
+            return cityOf(gcj[0], gcj[1]);
+        } catch (Exception e) {
+            log.warn("逆地理取城市失败 lng={} lat={}", lng, lat, e);
+            return null;
+        }
     }
 }

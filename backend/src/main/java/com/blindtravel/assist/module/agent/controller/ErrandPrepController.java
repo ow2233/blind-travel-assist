@@ -1,6 +1,7 @@
 package com.blindtravel.assist.module.agent.controller;
 
 import com.blindtravel.assist.common.Result;
+import com.blindtravel.assist.module.agent.dto.ErrandPrepCheckRequest;
 import com.blindtravel.assist.module.agent.dto.ErrandPrepRequest;
 import com.blindtravel.assist.module.agent.dto.ErrandPrepResponse;
 import com.blindtravel.assist.module.agent.dto.ErrandPrepSaveRequest;
@@ -11,8 +12,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 /**
- * 盲人端「办事准备」接口（BLIND 可访问）。
- * 语音向导在确认办事目的后，生成携带清单 + 大致流程，出发前播报/展示，并通知亲友。
+ * 办事准备接口。
+ * 生成/落库：盲人向导。查询：盲人/亲友/志愿者。勾选：接单志愿者。
  */
 @RestController
 @RequestMapping("/api/v1/agent/errand-prep")
@@ -35,9 +36,18 @@ public class ErrandPrepController {
         return Result.ok();
     }
 
-    /** 查询某次出行的办事准备清单 */
+    /** 查询某次出行的办事准备清单（盲人/亲友/志愿者可看） */
     @GetMapping("/trip/{tripId}")
-    public Result<ErrandPrepResponse> getByTrip(@PathVariable Long tripId) {
-        return Result.ok(errandPrepService.getByTrip(tripId));
+    public Result<ErrandPrepResponse> getByTrip(Authentication auth, @PathVariable Long tripId) {
+        Long userId = (Long) auth.getPrincipal();
+        return Result.ok(errandPrepService.getByTrip(userId, tripId));
+    }
+
+    /** 现场勾选已核验材料（接单志愿者 / 可改该行程的人） */
+    @PutMapping("/trip/{tripId}/checks")
+    public Result<ErrandPrepResponse> updateChecks(Authentication auth, @PathVariable Long tripId,
+                                                   @Valid @RequestBody ErrandPrepCheckRequest request) {
+        Long userId = (Long) auth.getPrincipal();
+        return Result.ok(errandPrepService.updateChecks(userId, tripId, request.getCheckedItems()));
     }
 }

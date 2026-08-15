@@ -23,8 +23,8 @@ export async function confirmArrival(tripId: number): Promise<boolean> {
     const active = fresh.status === 'MATCHED' || fresh.status === 'IN_PROGRESS';
     useTripStore.getState().setCurrentTrip(active ? fresh : null);
     const msg = fresh.volunteerName
-      ? `已记录你到达${fresh.destName}。志愿者${fresh.volunteerName}会在场所内接应，办事段开始。`
-      : `已记录你到达${fresh.destName}，办事段开始。`;
+      ? `已记录你到达${fresh.destName}。请在门口附近等待，志愿者${fresh.volunteerName}会来接你。`
+      : `已记录你到达${fresh.destName}。请在门口附近等待接应。`;
     await speakAndWait(msg);
     return true;
   } catch (e) {

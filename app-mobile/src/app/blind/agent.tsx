@@ -205,15 +205,8 @@ export default function BlindAgent() {
       await speakAndWait(spoken);
       if (next === 'dest_input' && prep.destKeyword) {
         // 前置入口 + AI 给了「去哪办」关键词：直接搜候选（内联，避免与 doDestSearch 循环依赖）
-        let pos = positionRef.current;
-        if (!pos) {
-          pos = await getCurrentPosition();
-          if (!pos) {
-            await new Promise((r) => setTimeout(r, 800));
-            pos = await getCurrentPosition();
-          }
-          positionRef.current = pos;
-        }
+        const pos = await getCurrentPosition();
+        if (pos) positionRef.current = pos;
         const { candidates, mode } = await extractDest(prep.destKeyword, pos?.lng, pos?.lat);
         if (candidates && candidates.length > 0) {
           draftRef.current = { ...draftRef.current, candidates, nearby: mode === 'nearby' };
@@ -242,16 +235,14 @@ export default function BlindAgent() {
     busyRef.current = true;
     setBusy(true);
     try {
-      // 携带向导启动时缓存的定位（WGS-84），让后端支持「附近的银行」等周边搜索；
-      // 缓存缺失时现场获取（带一次重试，与 confirmGo 一致），避免附近搜索降级成全城结果
-      let pos = positionRef.current;
-      if (!pos) {
-        pos = await getCurrentPosition();
-        if (!pos) {
-          await new Promise((r) => setTimeout(r, 800));
-          pos = await getCurrentPosition();
-        }
-        positionRef.current = pos;
+      const nearbyAsk = /附近|旁边|周边|最近的|哪里有|就近/.test(text);
+      // 每次搜索都现场取 GPS，不用向导启动时缓存（缓存经常是上一次目的地）
+      const pos = await getCurrentPosition();
+      if (pos) positionRef.current = pos;
+      if (nearbyAsk && !pos) {
+        pushAssistant('没有获取到你现在的位置，请说出带城市的全名，或到室外打开定位后再试。');
+        await enterStep('dest_input');
+        return;
       }
       const { candidates, mode } = await extractDest(text, pos?.lng, pos?.lat);
       if (!candidates || candidates.length === 0) {
@@ -262,7 +253,11 @@ export default function BlindAgent() {
           await doErrandPrep(text, 'dest_input');
           return;
         }
-        pushAssistant('没有找到这个地点，请重新说目的地。');
+        pushAssistant(
+          mode === 'nearby'
+            ? '附近没有找到，请说出具体名称，比如梧州市人民医院。'
+            : '没有找到这个地点，请重新说目的地。'
+        );
         // 统一回到「说目的地」步骤重新听（兼容从常用地点/?q= 进来的情况）
         await enterStep('dest_input');
         return;
@@ -309,16 +304,8 @@ export default function BlindAgent() {
     setStep('jumping');
     stepRef.current = 'jumping';
     try {
-      // 优先用向导启动时缓存的定位；缺失则现场获取（失败重试一次，保住起点坐标/ETA）
-      let pos = positionRef.current;
-      if (!pos) {
-        pos = await getCurrentPosition();
-        if (!pos) {
-          await new Promise((r) => setTimeout(r, 800));
-          pos = await getCurrentPosition();
-        }
-        positionRef.current = pos;
-      }
+      const pos = await getCurrentPosition();
+      if (pos) positionRef.current = pos;
       const trip = await createTrip({
         originName: '当前位置',
         destName: d.destName,
@@ -397,7 +384,8 @@ export default function BlindAgent() {
           // 一进来就说「办护照」：先生成携带清单，再问要去的办理点
           await doErrandPrep(t, 'dest_input');
         } else {
-          await retryPrompt();
+          // 直接说「去人民医院」也搜，不要求先选 1/2
+          await doDestSearch(t);
         }
         break;
       }
@@ -409,7 +397,7 @@ export default function BlindAgent() {
         } else {
           const hit = placesList.find((p) => t.includes(p.name) || p.name.includes(t));
           if (hit) await doDestSearch(hit.name);
-          else await retryPrompt();
+          else await doDestSearch(t);
         }
         break;
       }
@@ -476,7 +464,12 @@ export default function BlindAgent() {
     await stopSpeaking(); // 开麦前停掉未播完的 TTS，避免录音/播放抢占音频设备导致灰屏
     try {
       const text = await getAsrProvider().speechToText();
-      await handleTranscribed(text);
+      if (text?.trim()) {
+        await handleTranscribed(text);
+      } else {
+        pushAssistant('没有听清，请再说一次。');
+        speak('没有听清，请再说一次。');
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : '识别失败，请重试';
       pushAssistant(msg);
@@ -508,7 +501,12 @@ export default function BlindAgent() {
     setListening(true);
     try {
       const text = await getAsrProvider().stopRecording?.();
-      if (text) await handleTranscribed(text);
+      if (text?.trim()) {
+        await handleTranscribed(text);
+      } else {
+        pushAssistant('没有听清，请再说一次。');
+        speak('没有听清，请再说一次。');
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : '识别失败，请重试';
       pushAssistant(msg);
@@ -529,6 +527,7 @@ export default function BlindAgent() {
   const handleNew = useCallback(() => {
     handleInterrupt();
     draftRef.current = { destName: '', candidates: [], transport: null, nearby: false, errandPrep: null };
+    positionRef.current = null;
     setBubbles([]);
     enterStep('init');
   }, [enterStep, handleInterrupt]);
@@ -537,29 +536,39 @@ export default function BlindAgent() {
   useFocusEffect(
     useCallback(() => {
       (async () => {
-        try {
-          const list = await listPlaces();
-          placesRef.current = list;
-          setPlaces(list);
-        } catch {
-          // 常用地点加载失败不阻塞向导
-        }
-        // 向导启动即取一次定位缓存（附近搜索/行程起点/ETA 三用）；失败不阻塞，confirmGo 时重试
-        try {
-          positionRef.current = await getCurrentPosition();
-        } catch {
-          positionRef.current = null;
-        }
         if (greetedRef.current) return;
         greetedRef.current = true;
 
         const first = typeof q === 'string' ? q.trim() : '';
+        // 首页带入的原话立刻上屏，不要等定位 / 常用地点（那两步会让人以为识别很慢）
         if (first) {
-          // 首页麦克风带入的目的地：先显示原话，再进入搜索确认
           pushUser(first);
+        }
+
+        const placesPromise = listPlaces()
+          .then((list) => {
+            placesRef.current = list;
+            setPlaces(list);
+          })
+          .catch(() => {
+            // 常用地点加载失败不阻塞向导
+          });
+        const posPromise = getCurrentPosition()
+          .then((pos) => {
+            positionRef.current = pos;
+          })
+          .catch(() => {
+            positionRef.current = null;
+          });
+
+        if (first) {
+          await posPromise;
           await doDestSearch(first);
+          await placesPromise;
           return;
         }
+
+        await Promise.all([placesPromise, posPromise]);
         await playGuideIfFirstTime(); // 无障碍首启引导（幂等）
         await enterStep('init');
       })();

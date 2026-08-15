@@ -1,8 +1,8 @@
 import axios from 'axios';
 
-// Axios 实例：统一 baseURL + JWT 拦截器
+// 本地 npm run dev 打本机后端；云端构建时注入 VITE_API_URL=/api/v1，走同域 nginx 反代
 const client = axios.create({
-  baseURL: 'http://localhost:8080/api/v1',
+  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1',
   timeout: 15000,
 });
 

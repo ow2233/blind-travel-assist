@@ -1,3 +1,6 @@
 # 密钥本地文件，严禁提交
 .env
 *.env.local
+*.jar
+admin.tar.gz
+

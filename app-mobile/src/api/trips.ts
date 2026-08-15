@@ -56,6 +56,11 @@ export async function acceptTrip(tripId: number): Promise<Trip> {
   return unwrap(await client.post(`/trips/${tripId}/accept`));
 }
 
+/** 志愿者：门口接到人（到达完成，开始办事） */
+export async function confirmMeetup(tripId: number): Promise<Trip> {
+  return unwrap(await client.post(`/trips/${tripId}/meet`));
+}
+
 /** 志愿者：我接过的任务（进行中优先） */
 export async function volunteerMine(page = 1, size = 20): Promise<PageResult<Trip>> {
   return unwrap(await client.get('/trips/volunteer/mine', { params: { page, size } }));

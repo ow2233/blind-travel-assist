@@ -46,11 +46,11 @@ public class AgentDestinationService {
 
     /**
      * 提取目的地候选。异常时返回空 candidates（keyword 回落为原文），不抛错打断语音流。
-     * 附近意图（带方位词 / 关键词为常见类型词）：优先按用户位置周边搜索（2km→5km→文字搜索级联）。
+     * 有定位时一律先周边、再本市，避免「人民医院」命中外地同名。
      */
     public DestExtractResponse extract(Long userId, DestExtractRequest req) {
         String raw = req.getInputText() == null ? "" : req.getInputText().trim();
-        String keyword = raw;
+        String keyword = normalizeKeyword(raw);
 
         // 1. LLM 槽位提取（best effort）
         try {
@@ -62,7 +62,7 @@ public class AgentDestinationService {
             if ("SUCCESS".equals(resp.getCallStatus())) {
                 String text = resp.getOutputText() == null ? "" : resp.getOutputText().trim();
                 JsonNode node = objectMapper.readTree(text);
-                String k = node.path("keyword").asText("").trim();
+                String k = normalizeKeyword(node.path("keyword").asText(""));
                 if (StringUtils.hasText(k)) {
                     keyword = k;
                 }
@@ -71,31 +71,13 @@ public class AgentDestinationService {
             log.warn("目的地提取 LLM 解析失败，回落原文: {}", e.getMessage());
         }
 
-        // 2. 判定附近搜索意图：方位词命中 或 关键词为常见类型词
         boolean nearby = hasNearbyIntent(raw, keyword);
-        String mode = nearby ? "nearby" : "specific";
+        boolean hasPos = req.getLng() != null && req.getLat() != null;
+        String mode = nearby || (hasPos && !looksCityQualified(keyword)) ? "nearby" : "specific";
 
         List<DestCandidate> candidates = new ArrayList<>();
         try {
-            List<Map<String, Object>> pois;
-            if (nearby) {
-                Double lng = req.getLng();
-                Double lat = req.getLat();
-                pois = new ArrayList<>();
-                if (lng != null && lat != null) {
-                    // 有定位：周边搜索 2km → 5km 级联
-                    pois = amapService.poiAround(lng, lat, keyword, 2000);
-                    if (pois.isEmpty()) {
-                        pois = amapService.poiAround(lng, lat, keyword, 5000);
-                    }
-                }
-                // 无定位 / 周边无结果 → 文字搜索兜底
-                if (pois.isEmpty()) {
-                    pois = amapService.poiSearch(keyword);
-                }
-            } else {
-                pois = amapService.poiSearch(keyword);
-            }
+            List<Map<String, Object>> pois = searchPois(keyword, nearby, req.getLng(), req.getLat());
             for (Map<String, Object> p : pois) {
                 Object lng = p.get("lng");
                 Object lat = p.get("lat");
@@ -117,6 +99,62 @@ public class AgentDestinationService {
                 .mode(mode)
                 .candidates(candidates)
                 .build();
+    }
+
+    /**
+     * 有定位：周边 2/5/15km → 本市文字搜索；附近意图或未写城市名时不再全国搜。
+     * 无定位且不是附近意图：才全国搜（「北京协和医院」）。
+     */
+    private List<Map<String, Object>> searchPois(String keyword, boolean nearby, Double lng, Double lat) {
+        boolean hasPos = lng != null && lat != null;
+        log.info("POI 搜索 keyword={} nearby={} hasPos={} lng={} lat={}", keyword, nearby, hasPos, lng, lat);
+        List<Map<String, Object>> pois = new ArrayList<>();
+        if (hasPos) {
+            pois = amapService.poiAround(lng, lat, keyword, 2000);
+            if (pois.isEmpty()) {
+                pois = amapService.poiAround(lng, lat, keyword, 5000);
+            }
+            if (pois.isEmpty()) {
+                pois = amapService.poiAround(lng, lat, keyword, 15000);
+            }
+            if (pois.isEmpty()) {
+                String city = amapService.cityFromWgs84(lng, lat);
+                if (StringUtils.hasText(city)) {
+                    log.info("周边无结果，改在城市内搜索 city={} keyword={}", city, keyword);
+                    pois = amapService.poiSearch(keyword, city);
+                }
+            }
+            if (pois.isEmpty() && !nearby && looksCityQualified(keyword)) {
+                log.info("本市无结果，外地具体地名全国搜 keyword={}", keyword);
+                pois = amapService.poiSearch(keyword);
+            }
+            return pois;
+        }
+        if (nearby) {
+            log.warn("附近搜索无定位，跳过全国兜底 keyword={}", keyword);
+            return pois;
+        }
+        return amapService.poiSearch(keyword);
+    }
+
+    /** 去掉「去/到」等口语前缀，避免整句拿去全国搜 */
+    private String normalizeKeyword(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String k = raw.trim();
+        k = k.replaceFirst("^(请)?(帮我)?(带我)?(我想|我要)?(去|到|前往)+", "");
+        k = k.replaceFirst("[吧呀啊呢]+$", "");
+        return k.trim();
+    }
+
+    /** 关键词已带省市县，更像外地具体地名，本市搜空后才允许全国搜 */
+    private boolean looksCityQualified(String keyword) {
+        if (keyword == null || keyword.isEmpty()) {
+            return false;
+        }
+        return keyword.contains("省") || keyword.contains("市") || keyword.contains("县")
+                || keyword.contains("自治区") || keyword.contains("盟");
     }
 
     /** 附近意图判定：方位词命中（强信号）/ 通用类型词精确命中 / 办事机构名（精确或带省市前缀）命中 */

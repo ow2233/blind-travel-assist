@@ -9,12 +9,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { tripDetail, updateSegment, updateTripStatus } from '@/api/trips';
+import { getErrandPrepByTrip } from '@/api/agent';
 import { errText } from '@/api/client';
 import { useTripStore } from '@/stores/trip';
 import { speak, stopSpeaking } from '@/services/tts';
 import { confirmArrival } from '@/services/arrival';
 import { announceNavigation } from '@/services/navigation';
 import { AppButton } from '@/components/common/AppButton';
+import { ErrandChecklist } from '@/components/errand/ErrandChecklist';
 import { SafeScreen } from '@/components/common/SafeScreen';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
 import { Alert } from 'react-native';
@@ -29,7 +31,7 @@ import {
   TouchTarget,
 } from '@/constants/theme';
 import { formatTime } from '@/utils/date';
-import type { SegmentType, Trip } from '@/types/api';
+import type { ErrandPrep, SegmentType, Trip } from '@/types/api';
 
 const SEGMENT_STATE = [
   { label: '未开始', color: Colors.textSecondary },
@@ -52,6 +54,7 @@ export default function TripDetail() {
   const router = useRouter();
   const setCurrentTrip = useTripStore((s) => s.setCurrentTrip);
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [prep, setPrep] = useState<ErrandPrep | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [navigating, setNavigating] = useState(false);
@@ -77,6 +80,11 @@ export default function TripDetail() {
     try {
       const t = await tripDetail(Number(id));
       setTrip(t);
+      try {
+        setPrep(await getErrandPrepByTrip(t.id));
+      } catch {
+        setPrep(null);
+      }
       // PENDING 也算当前行程（向导建单后回前台需要到达询问上下文）
       setCurrentTrip(t.status === 'COMPLETED' || t.status === 'CANCELLED' ? null : t);
     } catch {
@@ -89,6 +97,14 @@ export default function TripDetail() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!id) return;
+    const timer = setInterval(() => {
+      load();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [id, load]);
 
   const advanceSegment = async (type: SegmentType, current: number) => {
     if (!trip || updating) return;
@@ -106,7 +122,7 @@ export default function TripDetail() {
     }
   };
 
-  /** 手动确认到达（语音询问失败时的兜底）：置到达段完成 + 播报办事段开场 */
+  /** 手动确认到达（语音询问失败时的兜底）：到达段完成，等待志愿者门口接应 */
   const handleArrived = async () => {
     if (!trip || updating) return;
     setUpdating(true);
@@ -187,6 +203,15 @@ export default function TripDetail() {
               </Text>
             </View>
           )}
+          {trip.segmentArrival >= 2 && trip.status === 'IN_PROGRESS' ? (
+            <View style={styles.volunteerBox}>
+              <Text style={styles.volunteerText}>已与志愿者汇合，正在办事</Text>
+            </View>
+          ) : trip.segmentArrival >= 2 && trip.status === 'MATCHED' ? (
+            <View style={styles.waitBox}>
+              <Text style={styles.waitText}>已到达门口，等待志愿者接应</Text>
+            </View>
+          ) : null}
         </View>
 
         {/* 四段进度 */}
@@ -225,11 +250,13 @@ export default function TripDetail() {
           })}
         </View>
 
+        {prep ? <ErrandChecklist prep={prep} /> : null}
+
         {/* 操作区 */}
         <View style={styles.actions}>
           {(trip.status === 'MATCHED' || trip.status === 'IN_PROGRESS') && trip.segmentArrival < 2 && (
             <AppButton
-              title="✅ 我已到达（办事段）"
+              title="✅ 我已到达（门口等待）"
               variant="primary"
               onPress={handleArrived}
               loading={updating}
@@ -339,6 +366,17 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     color: Colors.success,
     fontWeight: '600',
+  },
+  waitBox: {
+    marginTop: Spacing.sm,
+    backgroundColor: Colors.warning + '1a',
+    borderRadius: Radius.sm,
+    padding: Spacing.sm,
+  },
+  waitText: {
+    fontSize: FontSize.sm,
+    color: Colors.warning,
+    fontWeight: '700',
   },
   sectionTitle: {
     fontSize: FontSize.md,

@@ -8,7 +8,7 @@
  */
 import { useEffect } from 'react';
 import { AudioModule } from 'expo-audio';
-import { requestLocationPermission } from '@/services/location';
+import { prefetchLocation, requestLocationPermission } from '@/services/location';
 
 export function PermissionWarmup() {
   useEffect(() => {
@@ -26,7 +26,10 @@ export function PermissionWarmup() {
         }
 
         // 定位权限（语音向导 doDestSearch/confirmGo 需要）
-        await requestLocationPermission();
+        const locOk = await requestLocationPermission();
+        if (locOk) {
+          void prefetchLocation();
+        }
       } catch {
         // 预热失败忽略；各功能点还有兜底（无权限时走缓存/降级）
       }

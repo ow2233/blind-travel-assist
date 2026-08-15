@@ -15,20 +15,21 @@ import java.nio.file.Files;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 百度短语音识别（vop.baidu.com/server_api）。
- * - m4a 直传（base64 JSON 通道），dev_pid=1537（普通话）
+ * - 优先直传 App 的 16kHz 单声道 m4a（免 ffmpeg）
+ * - 仅在采样率/格式被拒时才 ffmpeg 转 wav 重试
  * - access_token 按过期时间缓存
- * - 未配置 Key 时抛出友好错误，前端降级到模拟输入
  */
 @Slf4j
 @Service
 public class BaiduAsrService {
 
-    private static final String TOKEN_URL = "https://aip.baidubce.com/oauth/2.0/token";
     private static final String ASR_URL = "https://vop.baidu.com/server_api";
+    private static final Set<Integer> FORMAT_ERR = Set.of(3300, 3301, 3303);
 
     private final AsrProperties props;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -37,13 +38,13 @@ public class BaiduAsrService {
 
     private volatile String accessToken;
     private volatile long tokenExpireAt;
-    private volatile Boolean ffmpegAvailable; // null = 尚未检测
+    private volatile Boolean ffmpegAvailable;
 
     public BaiduAsrService(AsrProperties props) {
         this.props = props;
     }
 
-    /** 识别 m4a 录音，返回文本 */
+    /** 识别录音，返回文本 */
     public String recognize(byte[] audio) {
         if (audio == null || audio.length == 0) {
             throw new BusinessException("录音文件为空，请重试");
@@ -52,18 +53,40 @@ public class BaiduAsrService {
             throw new BusinessException("未配置百度语音识别 Key，请在「我的」页切换为模拟输入，或联系管理员配置");
         }
 
-        // 百度标准版 server_api 只认 16kHz 单声道 m4a；若服务器有 ffmpeg 先统一转码兜底
-        // （兼容部分安卓设备 MediaRecorder 无视 sampleRate=16000、实际输出 44.1kHz 的情况）
-        byte[] prepared = normalizeAudio(audio);
+        long t0 = System.currentTimeMillis();
+        BaiduHit first = callBaidu(audio, "m4a");
+        if (first.ok()) {
+            log.info("ASR 直传成功 audio={}B baidu={}ms", audio.length, System.currentTimeMillis() - t0);
+            return first.text();
+        }
+        if (first.formatIssue() && isFfmpegAvailable()) {
+            long t1 = System.currentTimeMillis();
+            byte[] wav = normalizeToWav(audio);
+            log.info("ASR 直传被拒 err={}，ffmpeg 转 wav {}ms {}B→{}B，重试",
+                    first.errNo(), System.currentTimeMillis() - t1, audio.length, wav.length);
+            BaiduHit second = callBaidu(wav, "wav");
+            if (second.ok()) {
+                log.info("ASR 转码后成功 total={}ms", System.currentTimeMillis() - t0);
+                return second.text();
+            }
+            throw new BusinessException(friendlyError(second.errNo(), second.errMsg()));
+        }
+        if (first.errNo() == 0) {
+            throw new BusinessException("没有识别到语音内容，请靠近手机重试");
+        }
+        throw new BusinessException(friendlyError(first.errNo(), first.errMsg()));
+    }
+
+    private BaiduHit callBaidu(byte[] audio, String format) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("format", "m4a");
+        body.put("format", format);
         body.put("rate", 16000);
         body.put("channel", 1);
         body.put("cuid", "blindtravel-assist");
         body.put("token", getAccessToken());
         body.put("dev_pid", 1537);
-        body.put("len", prepared.length);
-        body.put("speech", Base64.getEncoder().encodeToString(prepared));
+        body.put("len", audio.length);
+        body.put("speech", Base64.getEncoder().encodeToString(audio));
 
         try {
             String resp = asrClient.post()
@@ -73,54 +96,49 @@ public class BaiduAsrService {
                     .body(String.class);
             JsonNode node = objectMapper.readTree(resp);
             int errNo = node.path("err_no").asInt(-1);
-            if (errNo != 0) {
-                throw new BusinessException(friendlyError(errNo, node.path("err_msg").asText("")));
-            }
+            String errMsg = node.path("err_msg").asText("");
+            String text = "";
             JsonNode result = node.path("result");
             if (result.isArray() && result.size() > 0) {
-                String text = result.get(0).asText("").trim();
-                if (StringUtils.hasText(text)) {
-                    return text;
-                }
+                text = result.get(0).asText("").trim();
             }
-            throw new BusinessException("没有识别到语音内容，请靠近手机重试");
+            return new BaiduHit(errNo, errMsg, text);
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            log.error("百度 ASR 调用失败", e);
+            log.error("百度 ASR 调用失败 format={}", format, e);
             throw new BusinessException("语音识别服务异常，请稍后重试");
         }
     }
 
-    /** 若服务器有 ffmpeg，把任意格式音频转成 16kHz 单声道 m4a；否则原样返回 */
-    private byte[] normalizeAudio(byte[] audio) {
-        if (!isFfmpegAvailable()) {
-            return audio;
-        }
+    /** 转 16kHz 单声道 WAV（PCM，比再压 AAC 快） */
+    private byte[] normalizeToWav(byte[] audio) {
         File in = null;
         File out = null;
         try {
             in = Files.createTempFile("asr_in", ".bin").toFile();
             Files.write(in.toPath(), audio);
-            out = Files.createTempFile("asr_out", ".m4a").toFile();
+            out = Files.createTempFile("asr_out", ".wav").toFile();
             Process p = new ProcessBuilder(
                     "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
                     "-i", in.getAbsolutePath(),
                     "-ar", "16000", "-ac", "1",
-                    "-c:a", "aac", "-b:a", "64000",
-                    "-f", "mp4", out.getAbsolutePath())
+                    "-c:a", "pcm_s16le",
+                    "-f", "wav", out.getAbsolutePath())
                     .redirectErrorStream(true)
                     .start();
-            p.getOutputStream().close(); // 关闭 stdin，配合 -nostdin 防止 ffmpeg 等待输入
-            boolean finished = p.waitFor(30, TimeUnit.SECONDS);
+            p.getOutputStream().close();
+            boolean finished = p.waitFor(15, TimeUnit.SECONDS);
             if (finished && p.exitValue() == 0 && out.length() > 0) {
                 return Files.readAllBytes(out.toPath());
             }
-            log.warn("ffmpeg 转码失败，使用原音频 (exit={})", finished ? p.exitValue() : "timeout");
-            return audio;
+            log.warn("ffmpeg 转码失败 (exit={})", finished ? p.exitValue() : "timeout");
+            throw new BusinessException("音频转码失败，请重试");
+        } catch (BusinessException e) {
+            throw e;
         } catch (Exception e) {
-            log.warn("ffmpeg 转码异常，使用原音频", e);
-            return audio;
+            log.warn("ffmpeg 转码异常", e);
+            throw new BusinessException("音频转码失败，请重试");
         } finally {
             if (in != null) in.delete();
             if (out != null) out.delete();
@@ -134,7 +152,7 @@ public class BaiduAsrService {
         try {
             Process p = new ProcessBuilder("ffmpeg", "-version").redirectErrorStream(true).start();
             p.getOutputStream().close();
-            boolean ok = p.waitFor(10, TimeUnit.SECONDS) && p.exitValue() == 0;
+            boolean ok = p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0;
             ffmpegAvailable = ok;
             log.info("ffmpeg 可用性检测: {}", ok);
         } catch (Exception e) {
@@ -185,5 +203,15 @@ public class BaiduAsrService {
             case 502 -> "未开通语音识别服务，请先领取免费额度（见 Key 申请指南）";
             default -> "语音识别失败(" + errNo + ")" + (StringUtils.hasText(msg) ? "：" + msg : "");
         };
+    }
+
+    private record BaiduHit(int errNo, String errMsg, String text) {
+        boolean ok() {
+            return errNo == 0 && StringUtils.hasText(text);
+        }
+
+        boolean formatIssue() {
+            return FORMAT_ERR.contains(errNo);
+        }
     }
 }

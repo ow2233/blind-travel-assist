@@ -163,7 +163,7 @@ export default function SosScreen() {
     // 触发 SOS 即自动录音存证（不等发送完成/播报），保证录到求助现场
     startSosRecording();
     try {
-      const pos = await getCurrentPosition();
+      const pos = await getCurrentPosition({ staleOk: true });
       if (abortRef.current) return; // 发送途中被取消
       const updated = await triggerSos(trip.id, {
         lng: pos?.lng,

@@ -145,6 +145,8 @@ export default function BlindHome() {
       const text = await getAsrProvider().speechToText();
       if (text?.trim()) {
         router.push(`/blind/agent?q=${encodeURIComponent(text.trim())}`);
+      } else {
+        speak('没有听清，请再说一次。');
       }
     } catch (e) {
       speak(e instanceof Error ? e.message : '识别失败，请重试');
@@ -175,6 +177,8 @@ export default function BlindHome() {
       const text = await getAsrProvider().stopRecording?.();
       if (text?.trim()) {
         router.push(`/blind/agent?q=${encodeURIComponent(text.trim())}`);
+      } else {
+        speak('没有听清，请再说一次。');
       }
     } catch (e) {
       speak(e instanceof Error ? e.message : '识别失败，请重试');
@@ -315,7 +319,9 @@ export default function BlindHome() {
             }
           >
             {recording || listening ? (
-              <Text style={styles.micListeningText}>🎙️{'\n'}正在听…</Text>
+              <Text style={styles.micListeningText}>
+                {recording ? '🎙️\n正在听…' : '🎙️\n正在识别…'}
+              </Text>
             ) : (
               <Text style={styles.micIconText}>🎙️</Text>
             )}

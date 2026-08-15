@@ -8,8 +8,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { tripDetail } from '@/api/trips';
+import { getErrandPrepByTrip } from '@/api/agent';
 import { FamilyFollowMap } from '@/components/family/FamilyFollowMap';
 import { TrackReplayMap } from '@/components/family/TrackReplayMap';
+import { ErrandChecklist } from '@/components/errand/ErrandChecklist';
 import { SafeScreen } from '@/components/common/SafeScreen';
 import { SosAudioPlayer } from '@/components/common/SosAudioPlayer';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
@@ -23,7 +25,7 @@ import {
   TRANSPORT_MAP,
 } from '@/constants/theme';
 import { formatTime } from '@/utils/date';
-import type { SegmentType, Trip } from '@/types/api';
+import type { ErrandPrep, SegmentType, Trip } from '@/types/api';
 
 const SEGMENT_STATE = [
   { label: '未开始', color: Colors.textSecondary },
@@ -46,13 +48,20 @@ type MapMode = 'live' | 'replay';
 export default function FamilyTripDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [prep, setPrep] = useState<ErrandPrep | null>(null);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<MapMode>('live');
 
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      setTrip(await tripDetail(Number(id)));
+      const t = await tripDetail(Number(id));
+      setTrip(t);
+      try {
+        setPrep(await getErrandPrepByTrip(t.id));
+      } catch {
+        setPrep(null);
+      }
     } catch {
       // 加载失败
     } finally {
@@ -63,6 +72,14 @@ export default function FamilyTripDetail() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!id) return;
+    const timer = setInterval(() => {
+      load();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [id, load]);
 
   if (loading) {
     return (
@@ -100,6 +117,11 @@ export default function FamilyTripDetail() {
           {trip.etaTime && (
             <Text style={styles.etaText}>⏱️ 预计到达 {formatTime(trip.etaTime)}</Text>
           )}
+          {trip.segmentArrival >= 2 && trip.status === 'IN_PROGRESS' ? (
+            <Text style={styles.meetText}>已汇合，正在协助办事</Text>
+          ) : trip.segmentArrival >= 2 && trip.status !== 'COMPLETED' && trip.status !== 'CANCELLED' ? (
+            <Text style={styles.waitText}>家人已到达门口，等待志愿者接应</Text>
+          ) : null}
           {trip.sosTriggered && (
             <View style={styles.sosBox}>
               <Text style={styles.sosText}>🚨 该行程曾触发紧急求助</Text>
@@ -157,6 +179,13 @@ export default function FamilyTripDetail() {
             );
           })}
         </View>
+
+        {prep ? (
+          <>
+            <Text style={[styles.sectionTitle, { marginTop: Spacing.lg }]}>办事清单</Text>
+            <ErrandChecklist prep={prep} />
+          </>
+        ) : null}
       </ScrollView>
     </SafeScreen>
   );
@@ -225,6 +254,18 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     fontWeight: '700',
     color: Colors.primary,
+  },
+  meetText: {
+    marginTop: Spacing.sm,
+    fontSize: FontSize.sm,
+    fontWeight: '700',
+    color: Colors.success,
+  },
+  waitText: {
+    marginTop: Spacing.sm,
+    fontSize: FontSize.sm,
+    fontWeight: '700',
+    color: Colors.warning,
   },
   sosBox: {
     marginTop: Spacing.sm,

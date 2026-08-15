@@ -46,7 +46,8 @@ export function RecorderHost() {
       async stop() {
         await recorder.stop();
         const uri = recorder.uri ?? '';
-        await AudioModule.setAudioModeAsync({
+        // 先把文件交给识别，音频模式切回可在后台做，少卡 100ms+
+        void AudioModule.setAudioModeAsync({
           allowsRecording: false,
           playsInSilentMode: true,
         });

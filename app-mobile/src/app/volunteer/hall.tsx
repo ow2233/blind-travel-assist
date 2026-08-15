@@ -12,7 +12,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { acceptTrip, availableTrips } from '@/api/trips';
 import { errText } from '@/api/client';
 import { speak } from '@/services/tts';
@@ -40,6 +40,12 @@ export default function Hall() {
       setLoading(false);
     }
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
 
   const confirmAccept = (trip: Trip) => {
     Alert.alert(
@@ -95,6 +101,11 @@ export default function Hall() {
             <Text style={styles.origin} numberOfLines={1}>
               出发：{item.originName}
             </Text>
+            {item.blindUserName ? (
+              <Text style={styles.origin} numberOfLines={1}>
+                盲人：{item.blindUserName}
+              </Text>
+            ) : null}
             <View style={styles.cardBottom}>
               <Text style={styles.time}>
                 {item.scheduledTime ? `预约 ${formatTime(item.scheduledTime)}` : `发布 ${formatTime(item.createdAt)}`}

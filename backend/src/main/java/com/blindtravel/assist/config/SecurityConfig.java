@@ -40,6 +40,8 @@ public class SecurityConfig {
                 .requestMatchers("/ws/**").permitAll()
                 // 管理端需要 ADMIN 角色
                 .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                // 办事清单查询/勾选：盲人、亲友、志愿者都要能看；勾选权限由业务层再收紧
+                .requestMatchers("/api/v1/agent/errand-prep/trip/**").hasAnyRole("BLIND", "FAMILY", "VOLUNTEER", "ADMIN")
                 // 盲人端 Agent 语音管家（ADMIN 便于调试）
                 .requestMatchers("/api/v1/agent/**").hasAnyRole("BLIND", "ADMIN")
                 // 其余接口需要认证

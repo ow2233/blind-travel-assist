@@ -3,11 +3,14 @@ package com.blindtravel.assist.module.trip.service;
 import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.util.RandomUtil;
+import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.blindtravel.assist.common.PageResult;
 import com.blindtravel.assist.common.exception.BusinessException;
 import com.blindtravel.assist.common.util.CoordinateUtil;
+import com.blindtravel.assist.module.agent.entity.ErrandPrep;
+import com.blindtravel.assist.module.agent.repository.ErrandPrepMapper;
 import com.blindtravel.assist.module.auth.entity.User;
 import com.blindtravel.assist.module.auth.repository.UserMapper;
 import com.blindtravel.assist.module.family.entity.FamilyBinding;
@@ -52,6 +55,7 @@ public class TripService {
     private final FamilyBindingMapper familyBindingMapper;
     private final NotificationService notificationService;
     private final AmapService amapService;
+    private final ErrandPrepMapper errandPrepMapper;
 
     private static final DateTimeFormatter DTF = DateTimeFormatter.ofPattern("yyyyMMddHHmm");
 
@@ -180,17 +184,83 @@ public class TripService {
         trip.setStatus(newStatus);
         tripMapper.updateById(trip);
 
-        // 通知盲人用户状态变更
-        notificationService.sendSystemNotification(trip.getBlindUserId(),
-                "出行状态更新", "您的出行任务状态已更新为：" + toStatusText(newStatus),
-                trip.getId(), "TRIP");
-
-        // 如果有志愿者，也通知志愿者
-        if (trip.getVolunteerId() != null) {
-            notificationService.sendSystemNotification(trip.getVolunteerId(),
-                    "出行状态更新", "任务 " + trip.getTripNo() + " 状态已更新为：" + toStatusText(newStatus),
+        if ("COMPLETED".equals(newStatus)) {
+            notificationService.sendSystemNotification(trip.getBlindUserId(),
+                    "办事已完成", "志愿者已确认你在" + trip.getDestName() + "办完，注意安全。",
                     trip.getId(), "TRIP");
+            notifyActiveFamilies(trip, "已安全办完",
+                    "你的家人已在" + trip.getDestName() + "完成办事，志愿者已确认。");
+            if (trip.getVolunteerId() != null && !userId.equals(trip.getVolunteerId())) {
+                notificationService.sendSystemNotification(trip.getVolunteerId(),
+                        "出行状态更新", "任务 " + trip.getTripNo() + " 已完成",
+                        trip.getId(), "TRIP");
+            }
+        } else {
+            notificationService.sendSystemNotification(trip.getBlindUserId(),
+                    "出行状态更新", "您的出行任务状态已更新为：" + toStatusText(newStatus),
+                    trip.getId(), "TRIP");
+            if (trip.getVolunteerId() != null && !userId.equals(trip.getVolunteerId())) {
+                notificationService.sendSystemNotification(trip.getVolunteerId(),
+                        "出行状态更新", "任务 " + trip.getTripNo() + " 状态已更新为：" + toStatusText(newStatus),
+                        trip.getId(), "TRIP");
+            }
+            if ("IN_PROGRESS".equals(newStatus)) {
+                notifyActiveFamilies(trip, "行程进行中",
+                        "你的家人前往" + trip.getDestName() + "的行程已开始。");
+            }
         }
+
+        return fillNames(toResponse(trip));
+    }
+
+    /**
+     * 志愿者门口汇合：到达段完成，办事段开始，通知盲人/亲友「已汇合」。
+     */
+    @Transactional
+    public TripResponse confirmMeetup(Long userId, Long tripId) {
+        User actor = requireActor(userId);
+        Trip trip = requireTrip(tripId);
+        if (!"VOLUNTEER".equals(actor.getRole()) && !"ADMIN".equals(actor.getRole())) {
+            throw new BusinessException(403, "仅接单志愿者可以确认汇合");
+        }
+        if ("VOLUNTEER".equals(actor.getRole())
+                && (trip.getVolunteerId() == null || !userId.equals(trip.getVolunteerId()))) {
+            throw new BusinessException(403, "无权确认该行程汇合");
+        }
+        if (!"MATCHED".equals(trip.getStatus()) && !"IN_PROGRESS".equals(trip.getStatus())) {
+            throw new BusinessException("当前状态不能确认汇合");
+        }
+        int arrival = trip.getSegmentArrival() == null ? 0 : trip.getSegmentArrival();
+        int service = trip.getSegmentService() == null ? 0 : trip.getSegmentService();
+        if ("IN_PROGRESS".equals(trip.getStatus()) && arrival >= 2 && service >= 1) {
+            throw new BusinessException("已经确认汇合");
+        }
+
+        if (trip.getStartTime() == null) {
+            trip.setStartTime(LocalDateTime.now());
+        }
+        trip.setStatus("IN_PROGRESS");
+        trip.setSegmentDeparture(2);
+        trip.setSegmentTransit(2);
+        trip.setSegmentArrival(2);
+        if (service < 1) {
+            trip.setSegmentService(1);
+        }
+        tripMapper.updateById(trip);
+
+        applySegmentRow(tripId, "DEPARTURE", 2, null, null);
+        applySegmentRow(tripId, "TRANSIT", 2, null, null);
+        applySegmentRow(tripId, "ARRIVAL", 2, "VOLUNTEER", userId);
+        applySegmentRow(tripId, "SERVICE", Math.max(service, 1), "VOLUNTEER", userId);
+
+        String vName = volunteerDisplayName(trip);
+        String hint = remainingPrepHint(trip.getId());
+        notificationService.sendSystemNotification(trip.getBlindUserId(),
+                "已汇合",
+                "志愿者" + vName + "已在" + trip.getDestName() + "门口接到你，办事开始。" + hint,
+                trip.getId(), "TRIP");
+        notifyActiveFamilies(trip, "已汇合",
+                "志愿者已在" + trip.getDestName() + "门口接到你的家人，开始协助办事。");
 
         return fillNames(toResponse(trip));
     }
@@ -216,10 +286,11 @@ public class TripService {
         trip.setStatus("MATCHED");
         tripMapper.updateById(trip);
 
-        // 通知盲人：志愿者已接单
         notificationService.sendSystemNotification(trip.getBlindUserId(),
                 "志愿者已接单", "您的出行任务已被接单，志愿者将按时到达",
                 trip.getId(), "TRIP");
+        notifyActiveFamilies(trip, "志愿者已接单",
+                "你的家人前往" + trip.getDestName() + "的行程已有志愿者接单。");
 
         return fillNames(toResponse(trip));
     }
@@ -362,6 +433,7 @@ public class TripService {
     public void updateSegment(Long userId, Long tripId, String segmentType, int progress) {
         Trip trip = requireTrip(tripId);
         assertCanMutate(userId, trip);
+        int prevArrival = trip.getSegmentArrival() == null ? 0 : trip.getSegmentArrival();
 
         switch (segmentType) {
             case "DEPARTURE" -> trip.setSegmentDeparture(progress);
@@ -370,16 +442,19 @@ public class TripService {
             case "SERVICE"   -> trip.setSegmentService(progress);
         }
         tripMapper.updateById(trip);
+        applySegmentRow(tripId, segmentType, progress, null, null);
 
-        // 更新对应段记录
-        LambdaQueryWrapper<TripSegment> qw = new LambdaQueryWrapper<TripSegment>()
-                .eq(TripSegment::getTripId, tripId)
-                .eq(TripSegment::getSegmentType, segmentType);
-        TripSegment seg = segmentMapper.selectOne(qw);
-        if (seg != null) {
-            seg.setStatus(progress == 2 ? "COMPLETED" : "IN_PROGRESS");
-            if (progress == 2) seg.setEndTime(LocalDateTime.now());
-            segmentMapper.updateById(seg);
+        // 盲人自己确认到达：通知亲友和志愿者「已到门口」，不等于已经汇合
+        if ("ARRIVAL".equals(segmentType) && progress == 2 && prevArrival < 2
+                && userId.equals(trip.getBlindUserId())) {
+            notifyActiveFamilies(trip, "已到达门口",
+                    "你的家人已到达" + trip.getDestName() + "门口，正在等待接应。");
+            if (trip.getVolunteerId() != null) {
+                notificationService.sendSystemNotification(trip.getVolunteerId(),
+                        "盲人已到达门口",
+                        "请到" + trip.getDestName() + "门口接应。",
+                        trip.getId(), "TRIP");
+            }
         }
     }
 
@@ -483,6 +558,88 @@ public class TripService {
         return trip;
     }
 
+    private void notifyActiveFamilies(Trip trip, String title, String content) {
+        List<FamilyBinding> bindings = familyBindingMapper.selectList(
+                new LambdaQueryWrapper<FamilyBinding>()
+                        .eq(FamilyBinding::getBlindUserId, trip.getBlindUserId())
+                        .eq(FamilyBinding::getStatus, FamilyBinding.STATUS_ACTIVE));
+        for (FamilyBinding binding : bindings) {
+            notificationService.sendSystemNotification(binding.getFamilyUserId(),
+                    title, content, trip.getId(), "TRIP");
+        }
+    }
+
+    private void applySegmentRow(Long tripId, String segmentType, int progress, String helperType, Long helperId) {
+        TripSegment seg = segmentMapper.selectOne(new LambdaQueryWrapper<TripSegment>()
+                .eq(TripSegment::getTripId, tripId)
+                .eq(TripSegment::getSegmentType, segmentType));
+        if (seg == null) {
+            return;
+        }
+        if (progress >= 1 && seg.getStartTime() == null) {
+            seg.setStartTime(LocalDateTime.now());
+        }
+        if (progress == 2) {
+            seg.setStatus("COMPLETED");
+            seg.setEndTime(LocalDateTime.now());
+        } else if (progress == 1) {
+            seg.setStatus("IN_PROGRESS");
+        } else {
+            seg.setStatus("PENDING");
+        }
+        if (helperType != null) {
+            seg.setHelperType(helperType);
+            seg.setHelperId(helperId);
+        }
+        segmentMapper.updateById(seg);
+    }
+
+    private String volunteerDisplayName(Trip trip) {
+        if (trip.getVolunteerId() == null) {
+            return "志愿者";
+        }
+        User volunteer = userMapper.selectById(trip.getVolunteerId());
+        if (volunteer != null && volunteer.getRealName() != null && !volunteer.getRealName().isBlank()) {
+            return volunteer.getRealName();
+        }
+        return "志愿者";
+    }
+
+    private String remainingPrepHint(Long tripId) {
+        ErrandPrep prep = errandPrepMapper.selectOne(new LambdaQueryWrapper<ErrandPrep>()
+                .eq(ErrandPrep::getTripId, tripId)
+                .last("LIMIT 1"));
+        if (prep == null) {
+            return "";
+        }
+        List<String> items = parseJsonList(prep.getItems());
+        if (items.isEmpty()) {
+            return "";
+        }
+        Set<String> checked = new HashSet<>(parseJsonList(prep.getCheckedItems()));
+        List<String> left = items.stream().filter(i -> !checked.contains(i)).toList();
+        if (left.isEmpty()) {
+            return "材料已核验，按现场流程协助办事。";
+        }
+        int n = Math.min(5, left.size());
+        String shown = String.join("、", left.subList(0, n));
+        if (left.size() > 5) {
+            shown += "等";
+        }
+        return "请核验：" + shown + "。";
+    }
+
+    private List<String> parseJsonList(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return JSONUtil.toList(json, String.class);
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
     private User requireActor(Long userId) {
         User actor = userMapper.selectById(userId);
         if (actor == null) {
@@ -523,6 +680,18 @@ public class TripService {
             return true;
         }
         return trip.getVolunteerId() != null && userId.equals(trip.getVolunteerId());
+    }
+
+    public Trip requireViewable(Long userId, Long tripId) {
+        Trip trip = requireTrip(tripId);
+        assertCanView(userId, trip);
+        return trip;
+    }
+
+    public Trip requireMutable(Long userId, Long tripId) {
+        Trip trip = requireTrip(tripId);
+        assertCanMutate(userId, trip);
+        return trip;
     }
 
     private void assertCanView(Long userId, Trip trip) {

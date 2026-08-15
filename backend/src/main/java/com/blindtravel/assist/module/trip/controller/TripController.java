@@ -110,6 +110,16 @@ public class TripController {
     }
 
     /**
+     * 志愿者门口汇合（到达段完成，开始办事）
+     */
+    @PostMapping("/{tripId}/meet")
+    public Result<TripResponse> meet(Authentication auth, @PathVariable Long tripId) {
+        SecurityUtils.requireRole(auth, "VOLUNTEER", "ADMIN");
+        Long userId = SecurityUtils.currentUserId(auth);
+        return Result.ok(tripService.confirmMeetup(userId, tripId));
+    }
+
+    /**
      * 触发紧急求助（仅盲人本人）
      */
     @PostMapping("/{tripId}/sos")

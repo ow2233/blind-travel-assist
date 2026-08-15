@@ -9,6 +9,7 @@ import com.blindtravel.assist.module.agent.repository.ErrandPrepMapper;
 import com.blindtravel.assist.module.notification.service.NotificationService;
 import com.blindtravel.assist.module.trip.entity.Trip;
 import com.blindtravel.assist.module.trip.repository.TripMapper;
+import com.blindtravel.assist.module.trip.service.TripService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +37,7 @@ public class ErrandPrepService {
     private final ObjectMapper objectMapper;
     private final ErrandPrepMapper errandPrepMapper;
     private final TripMapper tripMapper;
+    private final TripService tripService;
     private final NotificationService notificationService;
 
     /**
@@ -87,6 +89,7 @@ public class ErrandPrepService {
                 .steps(toJson(request.getSteps()))
                 .source(request.getSource())
                 .confidence(request.getConfidence())
+                .checkedItems("[]")
                 .build();
         errandPrepMapper.insert(prep);
 
@@ -101,16 +104,48 @@ public class ErrandPrepService {
     }
 
     /**
-     * 查询某次出行的办事准备清单（出行卡片 / 历史查看）。
+     * 查询某次出行的办事准备清单（出行卡片 / 志愿者现场勾选）。
      */
-    public ErrandPrepResponse getByTrip(Long tripId) {
-        ErrandPrep prep = errandPrepMapper.selectOne(new LambdaQueryWrapper<ErrandPrep>()
-                .eq(ErrandPrep::getTripId, tripId)
-                .last("LIMIT 1"));
+    public ErrandPrepResponse getByTrip(Long userId, Long tripId) {
+        tripService.requireViewable(userId, tripId);
+        ErrandPrep prep = findByTrip(tripId);
         if (prep == null) {
             return null;
         }
         return toResponse(prep);
+    }
+
+    /**
+     * 志愿者（或可改行程的人）勾选已核验材料。
+     */
+    @Transactional
+    public ErrandPrepResponse updateChecks(Long userId, Long tripId, List<String> checkedItems) {
+        Trip trip = tripService.requireMutable(userId, tripId);
+        if (!"MATCHED".equals(trip.getStatus()) && !"IN_PROGRESS".equals(trip.getStatus())) {
+            throw new BusinessException("当前状态不能勾选办事清单");
+        }
+        ErrandPrep prep = findByTrip(tripId);
+        if (prep == null) {
+            throw new BusinessException("本次出行没有办事清单");
+        }
+        List<String> allowed = parseList(prep.getItems());
+        List<String> clean = new ArrayList<>();
+        if (checkedItems != null) {
+            for (String item : checkedItems) {
+                if (item != null && allowed.contains(item) && !clean.contains(item)) {
+                    clean.add(item);
+                }
+            }
+        }
+        prep.setCheckedItems(toJson(clean));
+        errandPrepMapper.updateById(prep);
+        return toResponse(prep);
+    }
+
+    private ErrandPrep findByTrip(Long tripId) {
+        return errandPrepMapper.selectOne(new LambdaQueryWrapper<ErrandPrep>()
+                .eq(ErrandPrep::getTripId, tripId)
+                .last("LIMIT 1"));
     }
 
     // ============================================================
@@ -214,6 +249,7 @@ public class ErrandPrepService {
                 .steps(parseList(prep.getSteps()))
                 .source(prep.getSource())
                 .confidence(prep.getConfidence())
+                .checkedItems(parseList(prep.getCheckedItems()))
                 .build();
     }
 

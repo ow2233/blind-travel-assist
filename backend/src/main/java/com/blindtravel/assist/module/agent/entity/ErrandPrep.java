@@ -40,6 +40,9 @@ public class ErrandPrep {
     /** high / low */
     private String confidence;
 
+    /** 已核验/已办理的材料 JSON 数组字符串 */
+    private String checkedItems;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
 

@@ -66,3 +66,16 @@ export async function saveErrandPrep(req: {
 }): Promise<void> {
   await client.post('/agent/errand-prep/save', req);
 }
+
+/** 查询行程上的办事清单（盲人/亲友/志愿者） */
+export async function getErrandPrepByTrip(tripId: number): Promise<ErrandPrep | null> {
+  return unwrap(await client.get(`/agent/errand-prep/trip/${tripId}`));
+}
+
+/** 现场勾选已核验材料 */
+export async function updateErrandPrepChecks(
+  tripId: number,
+  checkedItems: string[]
+): Promise<ErrandPrep> {
+  return unwrap(await client.put(`/agent/errand-prep/trip/${tripId}/checks`, { checkedItems }));
+}

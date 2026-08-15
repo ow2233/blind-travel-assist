@@ -10,7 +10,7 @@ USER = os.environ["SSHU"]
 PASS = os.environ["SSHPW"]
 LOCAL_DIR = os.path.dirname(os.path.abspath(__file__))
 REMOTE_DIR = "/opt/blindtravel"
-FILES = ["Dockerfile", "docker-compose.yml", ".env", "assist-0.1.0.jar"]
+FILES = ["Dockerfile", "docker-compose.yml", ".env", "assist-0.1.0.jar", "nginx.conf", "admin.tar.gz"]
 
 
 def main():
@@ -52,7 +52,9 @@ def main():
         print(f"$ {cmd}\n{o}{e}")
         return o + e
 
-    run(f"cd {REMOTE_DIR} && docker compose up -d --build --force-recreate app", timeout=600)
+    run(f"mkdir -p {REMOTE_DIR}/admin {REMOTE_DIR}/ota/assets")
+    run(f"rm -rf {REMOTE_DIR}/admin/* && tar -xzf {REMOTE_DIR}/admin.tar.gz -C {REMOTE_DIR}/admin")
+    run(f"cd {REMOTE_DIR} && docker compose up -d --build --force-recreate app nginx", timeout=600)
 
     # 3. 健康检查（给容器启动留时间）
     for _ in range(12):
@@ -62,6 +64,8 @@ def main():
             break
     run("docker ps --filter name=blindtravel-app --format '{{.Names}} | {{.Status}}'")
     run("curl -s -o /dev/null -w 'app/version http=%{http_code}\\n' http://localhost:8080/api/v1/app/version")
+    run("curl -s -o /dev/null -w 'nginx / http=%{http_code}\\n' http://localhost:8082/")
+    run("curl -s -o /dev/null -w 'nginx /api/v1/app/version http=%{http_code}\\n' http://localhost:8082/api/v1/app/version")
     run("ls -la /opt/blindtravel/")
     ssh.close()
 

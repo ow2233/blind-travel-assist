@@ -27,10 +27,8 @@
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
@@ -53,6 +51,12 @@
       ],
       "expo-secure-store",
       "expo-audio",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "用于搜索附近地点，并把导航起点设为你现在的位置"
+        }
+      ],
       [
         "expo-build-properties",
         {

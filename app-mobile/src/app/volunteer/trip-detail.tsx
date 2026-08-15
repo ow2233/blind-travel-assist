@@ -3,20 +3,22 @@
  * - 概览：目的地、盲人、出行方式、状态
  * - SOS 警示（盲人触发求助时醒目提示）
  * - 四段进度只读（盲人端推进，志愿者看）
- * - 主操作：开始陪护（MATCHED→IN_PROGRESS）/ 完成陪护（IN_PROGRESS→COMPLETED）
+ * - 主操作：门口接到人（汇合）/ 确认办事完成
  */
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { tripDetail, updateTripStatus } from '@/api/trips';
+import { tripDetail, updateTripStatus, confirmMeetup } from '@/api/trips';
+import { getErrandPrepByTrip, updateErrandPrepChecks } from '@/api/agent';
 import { errText } from '@/api/client';
 import { speak } from '@/services/tts';
 import { AppButton } from '@/components/common/AppButton';
+import { ErrandChecklist } from '@/components/errand/ErrandChecklist';
 import { SafeScreen } from '@/components/common/SafeScreen';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
 import { Colors, FontSize, Radius, Spacing, SEGMENTS, TRIP_STATUS_MAP, TRANSPORT_MAP } from '@/constants/theme';
 import { formatTime } from '@/utils/date';
-import type { SegmentType, Trip } from '@/types/api';
+import type { ErrandPrep, SegmentType, Trip } from '@/types/api';
 
 const SEGMENT_STATE = [
   { label: '未开始', color: Colors.textSecondary },
@@ -38,13 +40,20 @@ export default function VolunteerTripDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [prep, setPrep] = useState<ErrandPrep | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
 
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      setTrip(await tripDetail(Number(id)));
+      const t = await tripDetail(Number(id));
+      setTrip(t);
+      try {
+        setPrep(await getErrandPrepByTrip(t.id));
+      } catch {
+        setPrep(null);
+      }
     } catch {
       // 加载失败
     } finally {
@@ -56,18 +65,26 @@ export default function VolunteerTripDetail() {
     load();
   }, [load]);
 
-  const startEscort = () => {
+  useEffect(() => {
+    if (!id) return;
+    const timer = setInterval(() => {
+      load();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [id, load]);
+
+  const meetAtDoor = () => {
     if (!trip) return;
-    Alert.alert('开始陪护', '确认已与盲人汇合、开始本次陪护吗？', [
-      { text: '取消', style: 'cancel' },
+    Alert.alert('确认接到人', `确认已在「${trip.destName}」门口接到盲人，开始协助办事吗？`, [
+      { text: '还没接到', style: 'cancel' },
       {
-        text: '开始',
+        text: '已接到人',
         onPress: async () => {
           setUpdating(true);
           try {
-            const t = await updateTripStatus(trip.id, 'IN_PROGRESS');
+            const t = await confirmMeetup(trip.id);
             setTrip(t);
-            speak('已开始陪护，注意引导盲人安全出行');
+            speak('已汇合，开始协助办事');
           } catch (e) {
             speak(errText(e));
             Alert.alert('操作失败', errText(e));
@@ -79,19 +96,41 @@ export default function VolunteerTripDetail() {
     ]);
   };
 
+  const toggleItem = async (item: string, nextChecked: boolean) => {
+    if (!trip || !prep) return;
+    const current = new Set(prep.checkedItems ?? []);
+    if (nextChecked) current.add(item);
+    else current.delete(item);
+    const next = [...current];
+    setPrep({ ...prep, checkedItems: next });
+    try {
+      setPrep(await updateErrandPrepChecks(trip.id, next));
+    } catch (e) {
+      speak(errText(e));
+      await load();
+    }
+  };
+
   const completeEscort = () => {
     if (!trip) return;
-    Alert.alert('完成陪护', `确认已将盲人安全送达「${trip.destName}」吗？`, [
+    const items = prep?.items ?? [];
+    const checked = new Set(prep?.checkedItems ?? []);
+    const left = items.filter((i) => !checked.has(i));
+    const body =
+      left.length > 0
+        ? `还有 ${left.length} 项未勾选（${left.slice(0, 3).join('、')}${left.length > 3 ? '…' : ''}）。确认已办完并通知亲友吗？`
+        : `确认已在「${trip.destName}」办完，并通知亲友「已安全办完」？`;
+    Alert.alert('确认办事完成', body, [
       { text: '再等等', style: 'cancel' },
       {
-        text: '确认送达',
+        text: '确认办完',
         style: 'destructive',
         onPress: async () => {
           setUpdating(true);
           try {
             const t = await updateTripStatus(trip.id, 'COMPLETED');
             setTrip(t);
-            speak('陪护完成，辛苦你了');
+            speak('办事已完成，已通知亲友');
           } catch (e) {
             speak(errText(e));
             Alert.alert('操作失败', errText(e));
@@ -149,6 +188,19 @@ export default function VolunteerTripDetail() {
               <Text style={styles.sosText}>🚨 该盲人已触发紧急求助，请立即确认安全并协助！</Text>
             </View>
           )}
+          {trip.segmentArrival >= 2 && trip.status === 'IN_PROGRESS' ? (
+            <View style={styles.meetBox}>
+              <Text style={styles.meetText}>已汇合，正在协助办事</Text>
+            </View>
+          ) : trip.segmentArrival >= 2 ? (
+            <View style={styles.waitBox}>
+              <Text style={styles.waitText}>盲人已到门口，请去接</Text>
+            </View>
+          ) : trip.status === 'MATCHED' ? (
+            <View style={styles.waitBox}>
+              <Text style={styles.waitText}>到达门口接到人后，点「已接到人」</Text>
+            </View>
+          ) : null}
         </View>
 
         {/* 四段只读进度 */}
@@ -171,20 +223,39 @@ export default function VolunteerTripDetail() {
           })}
         </View>
 
+        {/* 办事清单：接单后即可勾选核验材料 */}
+        {prep ? (
+          <>
+            <Text style={styles.sectionTitle}>现场办事清单</Text>
+            <ErrandChecklist
+              prep={prep}
+              editable={trip.status === 'MATCHED' || trip.status === 'IN_PROGRESS'}
+              onToggle={toggleItem}
+            />
+          </>
+        ) : (
+          <View style={styles.doneBox}>
+            <Text style={[styles.doneText, { color: Colors.textSecondary }]}>
+              本次出行没有办事清单，确认办完即可结束陪护
+            </Text>
+          </View>
+        )}
+
         {/* 主操作 */}
         <View style={styles.actions}>
-          {trip.status === 'MATCHED' && (
+          {(trip.status === 'MATCHED' ||
+            (trip.status === 'IN_PROGRESS' && trip.segmentArrival < 2)) && (
             <AppButton
-              title="🚶 开始陪护"
+              title="🤝 已接到人"
               large
-              onPress={startEscort}
+              onPress={meetAtDoor}
               loading={updating}
               style={styles.actionBtn}
             />
           )}
-          {trip.status === 'IN_PROGRESS' && (
+          {trip.status === 'IN_PROGRESS' && trip.segmentArrival >= 2 && (
             <AppButton
-              title="✅ 完成陪护（安全送达）"
+              title="✅ 确认办事完成"
               large
               variant="primary"
               onPress={completeEscort}
@@ -194,7 +265,7 @@ export default function VolunteerTripDetail() {
           )}
           {trip.status === 'COMPLETED' && (
             <View style={styles.doneBox}>
-              <Text style={styles.doneText}>本次陪护已完成，辛苦你了 👏</Text>
+              <Text style={styles.doneText}>办事已完成，亲友已收到「已安全办完」</Text>
             </View>
           )}
           {trip.status === 'PENDING' && (
@@ -292,6 +363,28 @@ const styles = StyleSheet.create({
   sosText: {
     fontSize: FontSize.sm,
     color: Colors.sos,
+    fontWeight: '700',
+  },
+  meetBox: {
+    marginTop: Spacing.sm,
+    backgroundColor: Colors.success + '1a',
+    borderRadius: Radius.sm,
+    padding: Spacing.sm,
+  },
+  meetText: {
+    fontSize: FontSize.sm,
+    color: Colors.success,
+    fontWeight: '700',
+  },
+  waitBox: {
+    marginTop: Spacing.sm,
+    backgroundColor: Colors.warning + '1a',
+    borderRadius: Radius.sm,
+    padding: Spacing.sm,
+  },
+  waitText: {
+    fontSize: FontSize.sm,
+    color: Colors.warning,
     fontWeight: '700',
   },
   sectionTitle: {

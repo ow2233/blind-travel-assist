@@ -3,7 +3,7 @@
  */
 import { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { volunteerMine } from '@/api/trips';
 import { SafeScreen } from '@/components/common/SafeScreen';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
@@ -26,6 +26,12 @@ export default function MyTrips() {
       setLoading(false);
     }
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
 
   return (
     <SafeScreen>

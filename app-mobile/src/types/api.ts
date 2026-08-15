@@ -117,6 +117,8 @@ export interface ErrandPrep {
   confidence?: 'high' | 'low';
   /** 办理地点搜索关键词（「出入境管理局」「车管所」等），前端拿去搜 POI 候选；可能为空 */
   destKeyword?: string;
+  /** 已核验/已办理的材料（志愿者现场勾选） */
+  checkedItems?: string[];
 }
 
 /** 用户 */
