@@ -1,0 +1,17 @@
+# 开发环境配置
+spring:
+  datasource:
+    druid:
+      initial-size: 2
+      min-idle: 2
+      max-active: 10
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+# 开发环境日志
+logging:
+  level:
+    com.blindtravel.assist: debug
+    org.springframework.security: debug

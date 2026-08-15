@@ -1,0 +1,35 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Secrets
+.env
+.env.local
+**/.env
+!**/.env.example
+
+# Java / Maven
+backend/target/
+backend/data/
+deploy-cloud/*.jar
+backend/*.jar
+
+# Node
+**/node_modules/
+**/dist/
+**/.expo/
+app-mobile/dist-ota/
+app-mobile/.ota/
+**/*.apk
+**/*.tsbuildinfo
+expo-env.d.ts
+
+# Python
+__pycache__/
+*.pyc
+
+# Logs
+*.log

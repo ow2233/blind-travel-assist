@@ -1,0 +1,6 @@
+# 生产环境：关闭 SQL 控制台输出
+logging:
+  level:
+    com.blindtravel.assist: info
+    org.springframework.security: warn
+    org.apache.ibatis: warn

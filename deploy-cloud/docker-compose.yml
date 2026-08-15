@@ -1,0 +1,63 @@
+# 盲人出行协助平台 - 云端一键部署（PostgreSQL + Redis + 后端）
+# 用法：将本目录（含 Dockerfile、assist-0.1.0.jar）上传到云服务器后
+#   docker compose up -d --build
+services:
+  postgres:
+    image: postgis/postgis:17-3.5
+    container_name: blindtravel-postgres
+    environment:
+      POSTGRES_DB: blindtravel
+      POSTGRES_USER: blindtravel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: blindtravel-redis
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: blindtravel-nginx
+    ports:
+      - "8082:80"
+    volumes:
+      - /opt/blindtravel/ota:/ota:ro
+      - /opt/blindtravel/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped
+
+  app:
+    build: .
+    container_name: blindtravel-app
+    environment:
+      # 覆盖 application.yml 的 localhost 连接，改用容器服务名
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/blindtravel
+      SPRING_DATASOURCE_USERNAME: blindtravel
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      SPRING_PROFILES_ACTIVE: prod
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      JWT_SECRET: ${JWT_SECRET}
+      # LLM 供应商：deepseek（默认）| claude。密钥从宿主机环境变量注入，勿写死
+      LLM_PROVIDER: deepseek
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      # 高德地图 keys（Web服务 / JS API / 安全密钥），同样走环境变量
+      AMAP_WEB_KEY: ${AMAP_WEB_KEY:-}
+      AMAP_JS_KEY: ${AMAP_JS_KEY:-}
+      AMAP_SECURITY_JS_CODE: ${AMAP_SECURITY_JS_CODE:-}
+      # 百度语音识别 ASR（短语音识别标准版），走环境变量
+      BAIDU_ASR_APP_ID: ${BAIDU_ASR_APP_ID:-}
+      BAIDU_ASR_API_KEY: ${BAIDU_ASR_API_KEY:-}
+      BAIDU_ASR_SECRET_KEY: ${BAIDU_ASR_SECRET_KEY:-}
+      TZ: Asia/Shanghai
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    depends_on:
+      - postgres
+      - redis
+
+volumes:
+  pgdata:

@@ -1,0 +1,129 @@
+spring:
+  application:
+    name: blindtravel-assist
+
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/blindtravel}
+    username: ${SPRING_DATASOURCE_USERNAME:blindtravel}
+    password: ${SPRING_DATASOURCE_PASSWORD:blindtravel123}
+    type: com.alibaba.druid.pool.DruidDataSource
+    druid:
+      initial-size: 5
+      min-idle: 5
+      max-active: 20
+      max-wait: 60000
+      test-while-idle: true
+      validation-query: SELECT 1
+
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+
+server:
+  port: 8080
+
+# JWT：生产必须通过环境变量 JWT_SECRET 覆盖
+jwt:
+  secret: ${JWT_SECRET:blindtravel-assist-platform-jwt-secret-key-2026}
+  expiration: 86400000  # 24小时
+  refresh-expiration: 604800000  # 7天
+
+# MyBatis-Plus（SQL 控制台日志仅在 dev profile 打开）
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  type-aliases-package: com.blindtravel.assist.module.*.entity
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: true
+      logic-not-delete-value: false
+
+# Knife4j
+springdoc:
+  swagger-ui:
+    path: /docs.html
+  api-docs:
+    path: /v3/api-docs
+
+# LLM 供应商选择：claude | deepseek（环境变量 LLM_PROVIDER 覆盖，默认 deepseek）
+llm:
+  provider: ${LLM_PROVIDER:deepseek}
+
+# Claude API (Anthropic) —— llm.provider=claude 时使用
+claude:
+  api:
+    key: ${CLAUDE_API_KEY:}
+    url: https://api.anthropic.com/v1/messages
+    version: 2023-06-01
+    model: claude-sonnet-5
+    connect-timeout: 10000
+    read-timeout: 30000
+
+# DeepSeek API（OpenAI 兼容）—— llm.provider=deepseek 时使用，默认
+deepseek:
+  api:
+    key: ${DEEPSEEK_API_KEY:}
+    url: https://api.deepseek.com/chat/completions
+    model: deepseek-chat
+    connect-timeout: 10000
+    read-timeout: 30000
+
+# 盲人端 Agent 多轮会话
+agent:
+  session-idle-minutes: ${AGENT_SESSION_IDLE_MINUTES:30}   # 会话空闲超时（分钟），超时自动关旧开新
+
+# SOS 录音存证（磁盘存储）
+audio:
+  storage-dir: ${AUDIO_STORAGE_DIR:./data/audio}
+
+# 阿里云短信（MVP阶段留空，需要时填写）
+sms:
+  aliyun:
+    access-key-id:
+    access-key-secret:
+    sign-name: 盲人出行协助
+    template-map-register: SMS_0000001
+    template-trip-notice: SMS_0000002
+
+# 语音识别（ASR）代理：Key 只放服务端，App 不接触厂商
+asr:
+  provider: ${ASR_PROVIDER:baidu}
+  baidu:
+    app-id: ${BAIDU_ASR_APP_ID:}
+    api-key: ${BAIDU_ASR_API_KEY:}
+    secret-key: ${BAIDU_ASR_SECRET_KEY:}
+
+# 高德地图代理：Web服务 Key 只放服务端；JS Key + 安全密钥随 WebView 页面下发（已接受客户端暴露）
+amap:
+  web-key: ${AMAP_WEB_KEY:}
+  js-key: ${AMAP_JS_KEY:}
+  security-js-code: ${AMAP_SECURITY_JS_CODE:}
+
+# 联网检索（办事准备兜底增强）：provider = mock（默认，纯模型常识）| bocha | openserp（预留口）
+websearch:
+  provider: ${WEBSEARCH_PROVIDER:mock}
+  bocha:
+    key: ${BOCHA_API_KEY:}
+    url: https://api.bochaai.com/v1/web-search
+  openserp:
+    key: ${OPENSERP_API_KEY:}
+    url: https://openserp.io/api/v1/search
+
+# 管理端跨域。生产可通过 CORS_ALLOWED_ORIGINS 追加域名
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
