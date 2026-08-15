@@ -1,6 +1,6 @@
 /**
  * 盲人端「常用目的地」：系统场所库（P0/P1 优先），按类别分组。
- * 点击某个地点 → 带目的地进入语音叫车向导（跳过"说目的地"步骤）。
+ * 点击某个地点 → 带目的地进入语音管家（自动搜候选）。
  */
 import { useCallback, useState } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
@@ -43,7 +43,7 @@ export default function Favorites() {
 
   const go = (p: Place) => {
     speak(`去${p.name}`);
-    router.push(`/blind/request-voice?place=${encodeURIComponent(p.name)}&placeId=${p.id}`);
+    router.push(`/blind/agent?q=${encodeURIComponent(p.name)}`);
   };
 
   return (

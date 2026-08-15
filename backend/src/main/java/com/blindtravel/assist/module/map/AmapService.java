@@ -354,6 +354,11 @@ public class AmapService {
 
     /** 从逆地理结果取城市名（直辖市 city 为空，回落 province） */
     private String cityOf(double lng, double lat) throws Exception {
+        GeoCity hint = cityHintOf(lng, lat);
+        return hint == null ? null : hint.bestCity();
+    }
+
+    private GeoCity cityHintOf(double lng, double lat) throws Exception {
         String location = lng + "," + lat;
         String resp = client().get()
                 .uri(uriBuilder -> uriBuilder
@@ -365,26 +370,117 @@ public class AmapService {
                 .retrieve()
                 .body(String.class);
         JsonNode node = objectMapper.readTree(resp);
-        if (!"1".equals(node.path("status").asText(""))) return null;
-        JsonNode comp = node.path("regeocode").path("addressComponent");
-        String city = comp.path("city").asText("");
-        if (!StringUtils.hasText(city)) {
-            city = comp.path("province").asText("");
+        if (!"1".equals(node.path("status").asText(""))) {
+            return null;
         }
-        return StringUtils.hasText(city) ? city : null;
+        JsonNode comp = node.path("regeocode").path("addressComponent");
+        String city = amapText(comp.path("city"));
+        String province = amapText(comp.path("province"));
+        if (!StringUtils.hasText(city)) {
+            city = province;
+        }
+        if (!StringUtils.hasText(city) && !StringUtils.hasText(province)) {
+            return null;
+        }
+        return new GeoCity(StringUtils.hasText(city) ? city : null,
+                StringUtils.hasText(province) ? province : null);
     }
 
     /** 用户 WGS-84 坐标 → 所在城市名（内部转 GCJ-02 再逆地理） */
     public String cityFromWgs84(Double lng, Double lat) {
+        GeoCity hint = cityHintFromWgs84(lng, lat);
+        return hint == null ? null : hint.bestCity();
+    }
+
+    public GeoCity cityHintFromWgs84(Double lng, Double lat) {
         if (lng == null || lat == null) {
             return null;
         }
         try {
             double[] gcj = CoordinateUtil.wgs84ToGcj02(lng, lat);
-            return cityOf(gcj[0], gcj[1]);
+            return cityHintOf(gcj[0], gcj[1]);
         } catch (Exception e) {
             log.warn("逆地理取城市失败 lng={} lat={}", lng, lat, e);
             return null;
+        }
+    }
+
+    /**
+     * 按客户端公网 IP 取城市（高德 /v3/ip）。
+     * 无可靠 GPS 时用来限制本市搜索。运营商 IP 常把邻市判错，不能用来否决 GPS。
+     */
+    public String cityFromIp(String ip) {
+        GeoCity hint = cityHintFromIp(ip);
+        return hint == null ? null : hint.bestCity();
+    }
+
+    public GeoCity cityHintFromIp(String ip) {
+        if (!StringUtils.hasText(props.getWebKey()) || !StringUtils.hasText(ip)) {
+            return null;
+        }
+        String trimmed = ip.trim();
+        final String queryIp = trimmed.startsWith("::ffff:") ? trimmed.substring(7) : trimmed;
+        if (queryIp.startsWith("127.") || queryIp.startsWith("10.") || queryIp.startsWith("192.168.")
+                || "https://example.net/id/garnet".equals(queryIp) || "::1".equals(queryIp)
+                || isPrivate172(queryIp)) {
+            return null;
+        }
+        try {
+            String resp = client().get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/v3/ip")
+                            .queryParam("key", props.getWebKey())
+                            .queryParam("ip", queryIp)
+                            .build())
+                    .retrieve()
+                    .body(String.class);
+            JsonNode node = objectMapper.readTree(resp);
+            if (!"1".equals(node.path("status").asText(""))) {
+                return null;
+            }
+            String city = amapText(node.path("city"));
+            String province = amapText(node.path("province"));
+            if (!StringUtils.hasText(city)) {
+                city = province;
+            }
+            if (!StringUtils.hasText(city) && !StringUtils.hasText(province)) {
+                return null;
+            }
+            return new GeoCity(StringUtils.hasText(city) ? city : null,
+                    StringUtils.hasText(province) ? province : null);
+        } catch (Exception e) {
+            log.warn("IP 城市解析失败 ip={}", queryIp, e);
+            return null;
+        }
+    }
+
+    public record GeoCity(String city, String province) {
+        public String bestCity() {
+            return StringUtils.hasText(city) ? city : province;
+        }
+    }
+
+    /** 高德偶发把空字段写成 [] */
+    private static String amapText(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull() || node.isArray()) {
+            return "";
+        }
+        return node.asText("").trim();
+    }
+
+    private static boolean isPrivate172(String ip) {
+        if (ip == null || !ip.startsWith("172.")) {
+            return false;
+        }
+        String[] parts = ip.split("\\.");
+        if (parts.length < 2) {
+            return false;
+        }
+        try {
+            int second = Integer.parseInt(parts[1]);
+            return second >= 16 && second <= 31;
+        } catch (NumberFormatException e) {
+            return false;
         }
     }
 }

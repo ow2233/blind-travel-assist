@@ -44,7 +44,12 @@ export async function extractDest(
   lng?: number,
   lat?: number
 ): Promise<DestExtractResponse> {
-  return unwrap(await client.post('/agent/dest', { inputText, lng, lat }));
+  const body: { inputText: string; lng?: number; lat?: number } = { inputText };
+  if (typeof lng === 'number' && typeof lat === 'number' && Number.isFinite(lng) && Number.isFinite(lat)) {
+    body.lng = lng;
+    body.lat = lat;
+  }
+  return unwrap(await client.post('/agent/dest', body));
 }
 
 /** 办事准备：生成携带清单 + 大致流程（纯生成，语音播报用，不落库） */

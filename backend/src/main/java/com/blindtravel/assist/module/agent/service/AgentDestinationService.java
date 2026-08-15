@@ -1,5 +1,6 @@
 package com.blindtravel.assist.module.agent.service;
 
+import com.blindtravel.assist.common.util.CoordinateUtil;
 import com.blindtravel.assist.module.agent.dto.*;
 import com.blindtravel.assist.module.map.AmapService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -10,9 +11,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 语音向导「目的地提取」服务。
@@ -40,19 +44,22 @@ public class AgentDestinationService {
             "社保局", "医保局", "公积金中心", "政务服务中心", "政务大厅", "办事大厅",
             "民政局", "市民中心", "工商局", "办证大厅", "办证中心", "户政大厅", "行政服务中心");
 
+    /** 从「梧州市中医院」里抠城市，用于限制搜索城市，避免被 IP 误判成邻市 */
+    private static final Pattern CITY_IN_NAME = Pattern.compile(
+            "(北京|天津|上海|重庆|[\u4e00-\u9fa5]{2,7}(?:市|县|盟|自治州|地区))");
+
     private final AgentService agentService;
     private final AmapService amapService;
     private final ObjectMapper objectMapper;
 
     /**
      * 提取目的地候选。异常时返回空 candidates（keyword 回落为原文），不抛错打断语音流。
-     * 有定位时一律先周边、再本市，避免「人民医院」命中外地同名。
+     * 新鲜定位：周边 + 本市。无可靠定位：按请求方 IP 城市搜，绝不拿旧坐标周边搜。
      */
-    public DestExtractResponse extract(Long userId, DestExtractRequest req) {
+    public DestExtractResponse extract(Long userId, DestExtractRequest req, String clientIp) {
         String raw = req.getInputText() == null ? "" : req.getInputText().trim();
         String keyword = normalizeKeyword(raw);
 
-        // 1. LLM 槽位提取（best effort）
         try {
             AgentCallRequest callReq = new AgentCallRequest();
             callReq.setAgentType("VOICE_ASSISTANT");
@@ -63,8 +70,10 @@ public class AgentDestinationService {
                 String text = resp.getOutputText() == null ? "" : resp.getOutputText().trim();
                 JsonNode node = objectMapper.readTree(text);
                 String k = normalizeKeyword(node.path("keyword").asText(""));
-                if (StringUtils.hasText(k)) {
+                if (StringUtils.hasText(k) && !isWeakerGeneric(keyword, k)) {
                     keyword = k;
+                } else if (StringUtils.hasText(k) && isWeakerGeneric(keyword, k)) {
+                    log.info("忽略过宽关键词 llm={} 保留 original={}", k, keyword);
                 }
             }
         } catch (Exception e) {
@@ -73,21 +82,38 @@ public class AgentDestinationService {
 
         boolean nearby = hasNearbyIntent(raw, keyword);
         boolean hasPos = req.getLng() != null && req.getLat() != null;
-        String mode = nearby || (hasPos && !looksCityQualified(keyword)) ? "nearby" : "specific";
+        AmapService.GeoCity ipHint = amapService.cityHintFromIp(clientIp);
+        AmapService.GeoCity gpsHint = hasPos ? amapService.cityHintFromWgs84(req.getLng(), req.getLat()) : null;
+        String ipCity = ipHint == null ? null : ipHint.bestCity();
+        String gpsCity = gpsHint == null ? null : gpsHint.bestCity();
+        String namedCity = firstNonBlank(extractNamedCity(keyword), extractNamedCity(normalizeKeyword(raw)));
+        // 邻市 IP（梧州常被判成玉林）不能否决 GPS；跨省才视为上次目的地缓存
+        boolean gpsTrusted = hasPos && (ipHint == null
+                || sameCity(gpsCity, ipCity)
+                || sameCity(gpsHint == null ? null : gpsHint.province(), ipHint.province()));
+        if (hasPos && !gpsTrusted) {
+            log.info("丢弃跨省不可信定位 gpsCity={} ipCity={} lng={} lat={}",
+                    gpsCity, ipCity, req.getLng(), req.getLat());
+        }
+        Double lng = gpsTrusted ? req.getLng() : null;
+        Double lat = gpsTrusted ? req.getLat() : null;
+        String mode = nearby && namedCity == null ? "nearby" : "specific";
+        log.info("目的地提取 clientIp={} keyword={} namedCity={} nearby={} gpsTrusted={} gpsCity={} ipCity={}",
+                clientIp, keyword, namedCity, nearby, gpsTrusted, gpsCity, ipCity);
 
         List<DestCandidate> candidates = new ArrayList<>();
         try {
-            List<Map<String, Object>> pois = searchPois(keyword, nearby, req.getLng(), req.getLat());
+            List<Map<String, Object>> pois = searchPois(keyword, nearby, lng, lat, ipCity, gpsCity, namedCity);
             for (Map<String, Object> p : pois) {
-                Object lng = p.get("lng");
-                Object lat = p.get("lat");
-                if (lng == null || lat == null) continue;
+                Object poiLng = p.get("lng");
+                Object poiLat = p.get("lat");
+                if (poiLng == null || poiLat == null) continue;
                 candidates.add(DestCandidate.builder()
                         .name((String) p.getOrDefault("name", ""))
                         .address((String) p.getOrDefault("address", ""))
                         .adname((String) p.getOrDefault("adname", ""))
-                        .lng(((Number) lng).doubleValue())
-                        .lat(((Number) lat).doubleValue())
+                        .lng(((Number) poiLng).doubleValue())
+                        .lat(((Number) poiLat).doubleValue())
                         .build());
             }
         } catch (Exception e) {
@@ -102,39 +128,134 @@ public class AgentDestinationService {
     }
 
     /**
-     * 有定位：周边 2/5/15km → 本市文字搜索；附近意图或未写城市名时不再全国搜。
-     * 无定位且不是附近意图：才全国搜（「北京协和医院」）。
+     * 话里带了城市（梧州市中医院）：只在该市搜，不被运营商 IP 截胡到玉林。
+     * 「附近医院」：同省可信 GPS 才周边搜；否则本市文本搜。
+     * 无定位、也没说城市：才用 IP 城市。
      */
-    private List<Map<String, Object>> searchPois(String keyword, boolean nearby, Double lng, Double lat) {
+    private List<Map<String, Object>> searchPois(String keyword, boolean nearby, Double lng, Double lat,
+                                                 String ipCity, String gpsCity, String namedCity) {
         boolean hasPos = lng != null && lat != null;
-        log.info("POI 搜索 keyword={} nearby={} hasPos={} lng={} lat={}", keyword, nearby, hasPos, lng, lat);
-        List<Map<String, Object>> pois = new ArrayList<>();
-        if (hasPos) {
-            pois = amapService.poiAround(lng, lat, keyword, 2000);
+        log.info("POI 搜索 keyword={} namedCity={} nearby={} hasPos={} gpsCity={} ipCity={} lng={} lat={}",
+                keyword, namedCity, nearby, hasPos, gpsCity, ipCity, lng, lat);
+
+        if (StringUtils.hasText(namedCity)) {
+            List<Map<String, Object>> pois = filterByNamedCity(amapService.poiSearch(keyword, namedCity), namedCity);
             if (pois.isEmpty()) {
-                pois = amapService.poiAround(lng, lat, keyword, 5000);
+                log.info("指定城市无精确命中，全国搜再按城市过滤 namedCity={} keyword={}", namedCity, keyword);
+                pois = filterByNamedCity(amapService.poiSearch(keyword), namedCity);
             }
-            if (pois.isEmpty()) {
-                pois = amapService.poiAround(lng, lat, keyword, 15000);
+            return pois;
+        }
+
+        String city = hasPos && StringUtils.hasText(gpsCity) ? gpsCity
+                : StringUtils.hasText(ipCity) ? ipCity : null;
+
+        if (nearby && hasPos) {
+            List<Map<String, Object>> around = amapService.poiAround(lng, lat, keyword, 2000);
+            if (around.isEmpty()) {
+                around = amapService.poiAround(lng, lat, keyword, 5000);
             }
-            if (pois.isEmpty()) {
-                String city = amapService.cityFromWgs84(lng, lat);
-                if (StringUtils.hasText(city)) {
-                    log.info("周边无结果，改在城市内搜索 city={} keyword={}", city, keyword);
-                    pois = amapService.poiSearch(keyword, city);
+            if (around.isEmpty()) {
+                around = amapService.poiAround(lng, lat, keyword, 15000);
+            }
+            if (!around.isEmpty()) {
+                return around;
+            }
+            log.info("周边无结果，改在城市内搜索 city={} keyword={}", city, keyword);
+        }
+
+        if (StringUtils.hasText(city)) {
+            List<Map<String, Object>> pois = amapService.poiSearch(keyword, city);
+            if (!pois.isEmpty()) {
+                if (hasPos) {
+                    sortByDistance(pois, lng, lat);
                 }
+                return pois;
             }
-            if (pois.isEmpty() && !nearby && looksCityQualified(keyword)) {
-                log.info("本市无结果，外地具体地名全国搜 keyword={}", keyword);
-                pois = amapService.poiSearch(keyword);
+        }
+
+        log.info("本市无结果，按名称搜索 keyword={}", keyword);
+        List<Map<String, Object>> nationwide = amapService.poiSearch(keyword);
+        if (hasPos && !nationwide.isEmpty()) {
+            sortByDistance(nationwide, lng, lat);
+        }
+        return nationwide;
+    }
+
+    private List<Map<String, Object>> filterByNamedCity(List<Map<String, Object>> pois, String namedCity) {
+        if (pois == null || pois.isEmpty() || !StringUtils.hasText(namedCity)) {
+            return pois == null ? List.of() : pois;
+        }
+        String n = normalizeCityName(namedCity);
+        List<Map<String, Object>> hit = new ArrayList<>();
+        for (Map<String, Object> p : pois) {
+            String blob = String.valueOf(p.getOrDefault("name", ""))
+                    + p.getOrDefault("address", "")
+                    + p.getOrDefault("adname", "");
+            if (blob.contains(namedCity) || (StringUtils.hasText(n) && blob.contains(n))) {
+                hit.add(p);
             }
-            return pois;
         }
-        if (nearby) {
-            log.warn("附近搜索无定位，跳过全国兜底 keyword={}", keyword);
-            return pois;
+        return hit;
+    }
+
+    private static String extractNamedCity(String text) {
+        if (!StringUtils.hasText(text)) {
+            return null;
         }
-        return amapService.poiSearch(keyword);
+        Matcher m = CITY_IN_NAME.matcher(text);
+        String last = null;
+        while (m.find()) {
+            last = m.group(1);
+        }
+        return last;
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (StringUtils.hasText(a)) {
+            return a;
+        }
+        return StringUtils.hasText(b) ? b : null;
+    }
+
+    private void sortByDistance(List<Map<String, Object>> pois, double userLngWgs, double userLatWgs) {
+        double[] gcj = CoordinateUtil.wgs84ToGcj02(userLngWgs, userLatWgs);
+        pois.sort(Comparator.comparingDouble(p -> meters(
+                gcj[0], gcj[1],
+                ((Number) p.get("lng")).doubleValue(),
+                ((Number) p.get("lat")).doubleValue())));
+    }
+
+    private static double meters(double lng1, double lat1, double lng2, double lat2) {
+        double toRad = Math.PI / 180;
+        double dLat = (lat2 - lat1) * toRad;
+        double dLng = (lng2 - lng1) * toRad;
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad)
+                * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)));
+    }
+
+    private static boolean sameCity(String a, String b) {
+        if (!StringUtils.hasText(a) || !StringUtils.hasText(b)) {
+            return false;
+        }
+        String na = normalizeCityName(a);
+        String nb = normalizeCityName(b);
+        if (na.isEmpty() || nb.isEmpty()) {
+            return false;
+        }
+        return na.equals(nb) || na.contains(nb) || nb.contains(na);
+    }
+
+    private static String normalizeCityName(String city) {
+        return city.replace("特别行政区", "")
+                .replace("自治区", "")
+                .replace("省", "")
+                .replace("市", "")
+                .replace("地区", "")
+                .replace("盟", "")
+                .trim();
     }
 
     /** 去掉「去/到」等口语前缀，避免整句拿去全国搜 */
@@ -145,6 +266,7 @@ public class AgentDestinationService {
         String k = raw.trim();
         k = k.replaceFirst("^(请)?(帮我)?(带我)?(我想|我要)?(去|到|前往)+", "");
         k = k.replaceFirst("[吧呀啊呢]+$", "");
+        k = k.replaceFirst("[。．.!?！？、]+$", "");
         return k.trim();
     }
 
@@ -155,6 +277,25 @@ public class AgentDestinationService {
         }
         return keyword.contains("省") || keyword.contains("市") || keyword.contains("县")
                 || keyword.contains("自治区") || keyword.contains("盟");
+    }
+
+    /** LLM 把「人民医院」收成「医院」时丢掉，否则会按类型做周边搜、结果钉在旧坐标附近 */
+    private boolean isWeakerGeneric(String original, String llmKeyword) {
+        if (!StringUtils.hasText(original) || !StringUtils.hasText(llmKeyword)) {
+            return false;
+        }
+        if (!original.contains(llmKeyword) || original.length() <= llmKeyword.length()) {
+            return false;
+        }
+        String origCity = extractNamedCity(original);
+        String llmCity = extractNamedCity(llmKeyword);
+        if (origCity != null && (llmCity == null || !sameCity(origCity, llmCity))) {
+            return true;
+        }
+        if (!TYPE_WORDS.contains(llmKeyword) && INSTITUTION_WORDS.stream().noneMatch(llmKeyword::equals)) {
+            return false;
+        }
+        return true;
     }
 
     /** 附近意图判定：方位词命中（强信号）/ 通用类型词精确命中 / 办事机构名（精确或带省市前缀）命中 */
@@ -168,7 +309,9 @@ public class AgentDestinationService {
             return false;
         }
         if (TYPE_WORDS.contains(keyword)) {
-            return true;
+            // 只有整句就是「医院」才算附近意图；「人民医院」要按专名搜
+            String normalizedRaw = normalizeKeyword(raw);
+            return keyword.equals(normalizedRaw);
         }
         for (String w : INSTITUTION_WORDS) {
             // 机构名允许带前缀（如「广州市出入境管理局」），精确或 contains 命中即判周边

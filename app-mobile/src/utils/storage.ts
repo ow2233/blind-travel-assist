@@ -55,4 +55,6 @@ export const STORAGE_KEYS = {
   amapAccessibilityGuided: 'amapAccessibilityGuided',
   /** 用户自定义的服务器地址（运行时覆盖打包内联值） */
   serverAddress: 'serverAddress',
+  /** 上次行程目的地（GCJ-02）。搜索时若 GPS 仍停在这里，视为过期缓存 */
+  lastTripDest: 'lastTripDest',
 } as const;

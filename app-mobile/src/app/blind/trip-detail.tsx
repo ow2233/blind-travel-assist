@@ -287,7 +287,11 @@ export default function TripDetail() {
               variant="outline"
               onPress={() => {
                 stopSpeaking();
-                router.push('/blind/request-voice');
+                router.push(
+                  trip.destName
+                    ? `/blind/agent?q=${encodeURIComponent(trip.destName)}`
+                    : '/blind/agent'
+                );
               }}
               style={styles.actionBtn}
             />

@@ -51,7 +51,7 @@ export default function Trips() {
           <View style={styles.empty}>
             <Text style={styles.emptyIcon}>🧭</Text>
             <Text style={styles.emptyText}>还没有出行记录</Text>
-            <Text style={styles.emptySub}>点击首页的「语音叫车」开始第一次出行</Text>
+            <Text style={styles.emptySub}>点击首页麦克风，用语音管家开始第一次出行</Text>
           </View>
         }
         renderItem={({ item }) => {

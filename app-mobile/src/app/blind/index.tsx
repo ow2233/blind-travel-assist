@@ -3,7 +3,7 @@
  * - 进入即语音管家：屏幕中下放超大麦克风按钮，点按触发语音识别 → 进入语音管家对话
  * - 顶部：问候（朗读）+ 通知入口 + 退出
  * - 进行中的行程卡片（点击进详情，继续四段进度）
- * - 底部导航栏：语音叫车 / 我的行程 / 常去 / 求助 / 我的（大图标大文字）
+ * - 底部导航栏：我的行程 / 常去 / 求助 / 我的（大图标大文字）
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -36,7 +36,6 @@ const RELATION_LABEL: Record<string, string> = {
 };
 
 const NAV_ITEMS = [
-  { key: 'ride', icon: '🚕', label: '语音叫车', route: '/blind/request-voice', sos: false },
   { key: 'trips', icon: '🧭', label: '我的行程', route: '/blind/trips', sos: false },
   { key: 'fav', icon: '⭐', label: '常去', route: '/blind/favorites', sos: false },
   { key: 'sos', icon: '🚨', label: '求助', route: '/blind/sos', sos: true },

@@ -1,21 +1,25 @@
 /**
  * 定位封装（expo-location）。
- * - 统一返回 WGS-84 {lng, lat}
- * - 需要转高德坐标时用 utils/coordinate.wgs84ToGcj02
- * - 搜索/导航必须优先现场 GPS：行程中的 watch 会把「上次目的地」写进内存，
- *   若再优先读缓存，下一次「附近的医院」会搜到上一次办完事的地方。
+ *
+ * 搜索/导航起点只用「新鲜点」：系统 lastKnown 和行程 watch 经常停在上次目的地，
+ * 把那种点传给周边搜索，就会在旧医院周围找下一家店。
+ * SOS 才允许用旧点兜底。
  */
 import * as Location from 'expo-location';
+import { wgs84ToGcj02 } from '@/utils/coordinate';
+import { storage, STORAGE_KEYS } from '@/utils/storage';
+import { useTripStore } from '@/stores/trip';
 
 export interface GeoPoint {
   lng: number;
   lat: number;
 }
 
-/** 仅作 GPS 超时后的短兜底，避免沿用几十分钟前的目的地 */
-const MEMORY_TTL_MS = 45 * 1000;
-const OS_LAST_KNOWN_MAX_AGE_MS = 2 * 60 * 1000;
-const FRESH_FIX_TIMEOUT_MS = 8000;
+const FRESH_MAX_AGE_MS = 60 * 1000;
+const HIGHEST_FIX_TIMEOUT_MS = 8000;
+const HIGH_FIX_TIMEOUT_MS = 6000;
+const SAME_POINT_METERS = 80;
+const LAST_DEST_METERS = 150;
 
 let memoryFix: { point: GeoPoint; at: number } | null = null;
 
@@ -23,28 +27,43 @@ function remember(point: GeoPoint) {
   memoryFix = { point, at: Date.now() };
 }
 
-/** 申请前台定位权限（启动预热用，会弹系统权限框）；返回是否成功 */
 export async function requestLocationPermission(): Promise<boolean> {
   const { status } = await Location.requestForegroundPermissionsAsync();
   return status === 'granted';
 }
 
-/** 检查定位权限是否已授予（不弹框）。语音交互中禁用现场 request：权限框在音频焦点切换间隙弹出会导致 MIUI 灰屏 */
 async function hasLocationPermission(): Promise<boolean> {
-  const { status } = await Location.getForegroundPermissionsAsync();
-  return status === 'granted';
+  try {
+    const { status } = await Location.getForegroundPermissionsAsync();
+    return status === 'granted';
+  } catch {
+    return false;
+  }
 }
 
 function toPoint(pos: Location.LocationObject): GeoPoint {
   return { lng: pos.coords.longitude, lat: pos.coords.latitude };
 }
 
-async function lastKnown(maxAgeMs?: number): Promise<GeoPoint | null> {
+function ageMs(timestamp: number): number {
+  const ms = timestamp > 0 && timestamp < 1e12 ? timestamp * 1000 : timestamp;
+  return Date.now() - ms;
+}
+
+function distanceMeters(a: GeoPoint, b: GeoPoint): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+async function lastKnownObject(): Promise<Location.LocationObject | null> {
   try {
-    const last = await Location.getLastKnownPositionAsync(
-      maxAgeMs != null ? { maxAge: maxAgeMs } : undefined
-    );
-    return last ? toPoint(last) : null;
+    return await Location.getLastKnownPositionAsync();
   } catch {
     return null;
   }
@@ -65,57 +84,87 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   });
 }
 
-/** 启动后预热一次 GPS，写入内存。失败不抛错。 */
-export async function prefetchLocation(): Promise<void> {
-  const ok = await hasLocationPermission();
-  if (!ok) return;
-  try {
-    const pos = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.Balanced,
-    });
-    remember(toPoint(pos));
-  } catch {
-    const last = await lastKnown(OS_LAST_KNOWN_MAX_AGE_MS);
-    if (last) remember(last);
-  }
+/** 建单后记下目的地（GCJ-02）。下次搜索若 GPS 仍停在这里，不当作当前位置。 */
+export async function rememberTripDestination(gcj: GeoPoint): Promise<void> {
+  await storage.setConfig(STORAGE_KEYS.lastTripDest, { ...gcj, at: Date.now() });
+}
+
+function onActiveTrip(): boolean {
+  const trip = useTripStore.getState().currentTrip;
+  if (!trip) return false;
+  return trip.status !== 'COMPLETED' && trip.status !== 'CANCELLED';
+}
+
+async function nearLastTripDest(wgs: GeoPoint): Promise<boolean> {
+  if (onActiveTrip()) return false;
+  const last = await storage.getConfig<{ lng: number; lat: number } | null>(
+    STORAGE_KEYS.lastTripDest,
+    null
+  );
+  if (!last || typeof last.lng !== 'number' || typeof last.lat !== 'number') return false;
+  const gcj = wgs84ToGcj02(wgs.lng, wgs.lat);
+  return distanceMeters(gcj, last) < LAST_DEST_METERS;
+}
+
+function looksLikeFusedCache(
+  fresh: Location.LocationObject,
+  known: Location.LocationObject | null
+): boolean {
+  const freshAge = ageMs(fresh.timestamp);
+  if (freshAge > FRESH_MAX_AGE_MS) return true;
+  if (typeof fresh.coords.accuracy === 'number' && fresh.coords.accuracy > 800) return true;
+  if (!known) return false;
+  const knownAge = ageMs(known.timestamp);
+  const knownPoint = toPoint(known);
+  const point = toPoint(fresh);
+  return knownAge > FRESH_MAX_AGE_MS && distanceMeters(point, knownPoint) < SAME_POINT_METERS;
 }
 
 /**
- * 获取当前定位（WGS-84）。
- * 默认先等现场 GPS；超时才用几十秒内的缓存。SOS 可 staleOk，避免求助时干等。
+ * 搜索用定位：只要新鲜点。
+ * 若 getCurrentPosition 实际返回的是「很久没更新的 lastKnown」（上次目的地），丢掉，改由后端按当前城市搜。
  */
-export async function getCurrentPosition(opts?: { staleOk?: boolean }): Promise<GeoPoint | null> {
+export async function getFreshPosition(): Promise<GeoPoint | null> {
   const ok = await hasLocationPermission();
   if (!ok) return null;
 
-  const fresh = await withTimeout(
-    Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
-    FRESH_FIX_TIMEOUT_MS
+  const known = await lastKnownObject();
+  let fresh = await withTimeout(
+    Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest }),
+    HIGHEST_FIX_TIMEOUT_MS
   );
-  if (fresh) {
-    const point = toPoint(fresh);
-    remember(point);
-    return point;
+  if (!fresh) {
+    fresh = await withTimeout(
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+      HIGH_FIX_TIMEOUT_MS
+    );
   }
+  if (!fresh) return null;
+  if (looksLikeFusedCache(fresh, known)) return null;
 
-  if (memoryFix && Date.now() - memoryFix.at < MEMORY_TTL_MS) {
-    return memoryFix.point;
-  }
+  const point = toPoint(fresh);
+  if (await nearLastTripDest(point)) return null;
 
-  const cached = await lastKnown(OS_LAST_KNOWN_MAX_AGE_MS);
-  if (cached) {
-    remember(cached);
-    return cached;
-  }
-
-  if (opts?.staleOk) {
-    if (memoryFix) return memoryFix.point;
-    return lastKnown();
-  }
-  return null;
+  remember(point);
+  return point;
 }
 
-/** 启动位置订阅，返回取消函数 */
+/** SOS / 预热：允许旧点，避免求助时没有坐标。搜索不要走这个。 */
+export async function getCurrentPosition(opts?: { staleOk?: boolean }): Promise<GeoPoint | null> {
+  if (!opts?.staleOk) {
+    return getFreshPosition();
+  }
+  const fresh = await getFreshPosition();
+  if (fresh) return fresh;
+  if (memoryFix) return memoryFix.point;
+  const known = await lastKnownObject();
+  return known ? toPoint(known) : null;
+}
+
+export async function prefetchLocation(): Promise<void> {
+  await getFreshPosition();
+}
+
 export function watchPosition(
   onUpdate: (p: GeoPoint) => void,
   intervalMs = 5000
@@ -129,7 +178,7 @@ export function watchPosition(
     sub = await Location.watchPositionAsync(
       {
         accuracy: Location.Accuracy.Balanced,
-        distanceInterval: 3, // 米
+        distanceInterval: 3,
         timeInterval: intervalMs,
       },
       (pos) => {

@@ -19,7 +19,7 @@ import { getAsrProvider } from '@/services/asr';
 import { speak, speakAndWait, stopSpeaking } from '@/services/tts';
 import { playGuide, playGuideIfFirstTime } from '@/services/accessibility-guide';
 import { success } from '@/services/haptics';
-import { getCurrentPosition } from '@/services/location';
+import { getFreshPosition, rememberTripDestination } from '@/services/location';
 import { openAmapNavigation } from '@/utils/amap-deeplink';
 import { useTripStore } from '@/stores/trip';
 import { useAppStore } from '@/stores/app';
@@ -150,7 +150,8 @@ export default function BlindAgent() {
       case 'confirm': {
         const d = draftRef.current;
         const t = d.transport ? TRANSPORT_MAP[d.transport] : '';
-        return `确认出发：去${d.destName}，${t}，现在出发。1 确认；2 改目的地；3 改方式。`;
+        const jump = d.transport === 'TAXI' ? '将打开高德打车。' : '将打开高德导航。';
+        return `确认出发：去${d.destName}，${t}，现在出发。${jump}1 确认；2 改目的地；3 改方式。`;
       }
       case 'jumping':
         return '正在发布行程，请稍候。';
@@ -205,7 +206,7 @@ export default function BlindAgent() {
       await speakAndWait(spoken);
       if (next === 'dest_input' && prep.destKeyword) {
         // 前置入口 + AI 给了「去哪办」关键词：直接搜候选（内联，避免与 doDestSearch 循环依赖）
-        const pos = await getCurrentPosition();
+        const pos = await getFreshPosition();
         if (pos) positionRef.current = pos;
         const { candidates, mode } = await extractDest(prep.destKeyword, pos?.lng, pos?.lat);
         if (candidates && candidates.length > 0) {
@@ -235,15 +236,9 @@ export default function BlindAgent() {
     busyRef.current = true;
     setBusy(true);
     try {
-      const nearbyAsk = /附近|旁边|周边|最近的|哪里有|就近/.test(text);
-      // 每次搜索都现场取 GPS，不用向导启动时缓存（缓存经常是上一次目的地）
-      const pos = await getCurrentPosition();
+      // 有新鲜定位才带坐标做周边搜；旧点（上次目的地）宁可不带，改由后端按当前城市搜
+      const pos = await getFreshPosition();
       if (pos) positionRef.current = pos;
-      if (nearbyAsk && !pos) {
-        pushAssistant('没有获取到你现在的位置，请说出带城市的全名，或到室外打开定位后再试。');
-        await enterStep('dest_input');
-        return;
-      }
       const { candidates, mode } = await extractDest(text, pos?.lng, pos?.lat);
       if (!candidates || candidates.length === 0) {
         // 搜不到地点：可能是办事意图（「办护照」），识别后生成携带清单再问目的地
@@ -304,7 +299,7 @@ export default function BlindAgent() {
     setStep('jumping');
     stepRef.current = 'jumping';
     try {
-      const pos = await getCurrentPosition();
+      const pos = await getFreshPosition();
       if (pos) positionRef.current = pos;
       const trip = await createTrip({
         originName: '当前位置',
@@ -317,6 +312,7 @@ export default function BlindAgent() {
         destLat: d.destLat,
       });
       useTripStore.getState().setCurrentTrip(trip);
+      void rememberTripDestination({ lng: d.destLng, lat: d.destLat });
       success(); // 触感：建单成功
 
       // 办事准备清单落库 + 通知亲友（清单已在「办事准备」步骤语音播报过，此处仅持久化）
@@ -347,7 +343,11 @@ export default function BlindAgent() {
       // 无论唤起成败都落到详情页（失败时用户可直接查看/手动导航）
       router.replace(`/blind/trip-detail?id=${trip.id}`);
       if (kind === 'web') {
-        await speakAndWait('行程已发布。未检测到高德App，已为你打开网页版路线。');
+        await speakAndWait(
+          d.transport === 'TAXI'
+            ? '行程已发布。未检测到高德App，已打开网页版路线，请自行叫车。'
+            : '行程已发布。未检测到高德App，已为你打开网页版路线。'
+        );
       } else if (kind === 'fail') {
         await speakAndWait('行程已发布。未能打开高德，可到「我的行程」里查看。');
       }
@@ -553,7 +553,7 @@ export default function BlindAgent() {
           .catch(() => {
             // 常用地点加载失败不阻塞向导
           });
-        const posPromise = getCurrentPosition()
+        const posPromise = getFreshPosition()
           .then((pos) => {
             positionRef.current = pos;
           })
@@ -698,7 +698,11 @@ export default function BlindAgent() {
         return (
           <View style={styles.options}>
             <ActivityIndicator size="large" color={Colors.primary} />
-            <Text style={styles.hint}>正在发布行程并打开高德导航…</Text>
+            <Text style={styles.hint}>
+              {draftRef.current.transport === 'TAXI'
+                ? '正在发布行程并打开高德打车…'
+                : '正在发布行程并打开高德导航…'}
+            </Text>
           </View>
         );
       default:

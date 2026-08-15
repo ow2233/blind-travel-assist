@@ -82,7 +82,7 @@ export default function VersionPage() {
         <View style={styles.logoBox}>
           <Text style={styles.logoEmoji}>🦯</Text>
           <Text style={styles.appName}>盲人出行协助平台</Text>
-          <Text style={styles.appDesc}>语音叫车 · 亲友跟随 · 志愿者陪护</Text>
+          <Text style={styles.appDesc}>语音管家 · 亲友跟随 · 志愿者陪护</Text>
         </View>
 
         <View style={styles.card}>

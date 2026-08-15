@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 
 /**
@@ -41,9 +42,10 @@ public class AgentChatController {
      * 语音向导「目的地提取」：LLM 抠地点关键词 → POI 搜索候选（语音确认用）
      */
     @PostMapping("/dest")
-    public Result<DestExtractResponse> extractDest(Authentication auth, @Valid @RequestBody DestExtractRequest request) {
+    public Result<DestExtractResponse> extractDest(Authentication auth, HttpServletRequest http,
+                                                   @Valid @RequestBody DestExtractRequest request) {
         Long userId = (Long) auth.getPrincipal();
-        return Result.ok(agentDestinationService.extract(userId, request));
+        return Result.ok(agentDestinationService.extract(userId, request, clientIp(http)));
     }
 
     /**
@@ -81,5 +83,17 @@ public class AgentChatController {
     public Result<List<AgentMessageVO>> listHistory(Authentication auth, @PathVariable Long sessionId) {
         Long userId = (Long) auth.getPrincipal();
         return Result.ok(agentChatService.listHistory(userId, sessionId));
+    }
+
+    private static String clientIp(HttpServletRequest req) {
+        String xff = req.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            return xff.split(",")[0].trim();
+        }
+        String real = req.getHeader("X-Real-IP");
+        if (real != null && !real.isBlank()) {
+            return real.trim();
+        }
+        return req.getRemoteAddr();
     }
 }

@@ -203,8 +203,8 @@ export default function SosScreen() {
             title="去发起行程"
             large
             onPress={() => {
-              speak('语音叫车');
-              router.push('/blind/request-voice');
+              speak('语音管家');
+              router.push('/blind/agent');
             }}
             style={styles.noTripBtn}
           />
